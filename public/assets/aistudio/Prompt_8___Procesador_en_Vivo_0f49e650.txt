@@ -1,0 +1,51 @@
+PROMPT 8 — RETUMBERO RD: PROCESADOR EN VIVO (PANTALLA 55, TEMÁTICA TIPO «EPIC BASS»)
+
+Contexto: Retumbero RD ya existe (prompts 1 a 7). Añade SOLO esta pantalla nueva, la 55 del PDF de diseño: «PROCESADOR EN VIVO». La referencia visual es el diseño de la pantalla 55 del PDF (paneles de cristal azul oscuro tipo procesador profesional «Epic Bass»): es una EXCEPCIÓN aprobada al tema naranja-rojo — SOLO esta pantalla usa el cristal azul; el resto de la app no cambia.
+
+REGLAS QUE NO CAMBIAN (obligatorias):
+- Solo la música guardada en el teléfono (MediaStore). SIN radio de emisoras, SIN streaming.
+- NADA de icono ni texto de versión al pie. Todo en español. applicationId com.lmproduce.retumberord. Marca LM Produce.
+- Este procesador trabaja SOLO sobre la música que la app está reproduciendo (su propio reproductor), en tiempo real.
+- Respeta SIEMPRE: el interruptor general del EQ (apagado = todo el procesamiento se salta), la Protección de bocinas, el Límite de volumen seguro y los cambios con rampas suaves (sin chasquidos).
+- Estándar de excelencia para compilar en GitHub Actions (el del prompt 2): Gradle Wrapper completo, build.yml con JDK 17 temurin, ./gradlew assembleDebug + testDebugUnitTest, dependencias solo de google() y mavenCentral(), sin rutas absolutas ni keystores, firma debug, compileSdk/targetSdk 35, minSdk 26.
+
+LA PANTALLA, DE ARRIBA A ABAJO (como el diseño):
+
+0) ENCABEZADO
+- Icono de flama + «RETUMBERO RD» y a la derecha el interruptor «Activo»: enciende o apaga TODO el procesador de golpe (bypass completo, con rampa suave). Su estado se guarda en DataStore.
+
+1) PANEL «CRISTAL» — FFT EN VIVO
+- La curva de espectro en vivo de la música que suena, calculada con el Visualizer/FFT de la sesión de audio (mismo análisis que usan el Equipo Musicólogo y El Bajo), dibujada en Canvas con refresco fluido (~30 fps), rango visible 30–150 Hz con marcas en 30/60/100/150 Hz, estilo cristal azul como el diseño.
+- Medidor «Grave»: nivel medio de la energía de 30–120 Hz. Medidor «Pico»: nivel de pico reciente (con caída suave). Ambos en dB o % como el diseño, actualizados en vivo.
+- «LIMITER GR: x,x dB»: la reducción de ganancia REAL que está aplicando el limitador de la Protección de bocinas en ese momento (si el limitador no está actuando, muestra 0,0 dB). No es decorativo: sale del motor DSP.
+- CLAVE: la curva muestra el audio YA PROCESADO (después de la cadena), para que el usuario VEA el efecto de cada control que mueve.
+
+2) FRANJA «RETUMBE · TUBE-58» — TUBO Y EQ DE PERILLAS
+- Perilla «Tube»: saturación cálida tipo tubo (waveshaper suave sobre la señal; a 0 = sin efecto).
+- Perilla «Calidez»: realce suave de bajos-medios y recorte leve de brillos (curva de estantería combinada), al gusto.
+- Cinco perillas de EQ: 80 Hz, 250 Hz, 1 kHz, 3,5 kHz y 10 kHz (peaking, ±12 dB), que mueven la MISMA cadena de ecualización del EQ de 10 bandas por interpolación (no una cadena aparte).
+- Display LED «ON/OFF»: activa o desactiva SOLO esta franja (bypass de la franja), con su estado guardado.
+- Las perillas se arrastran en círculo o en vertical; cada cambio se aplica AL INSTANTE con rampa suave y la curva del CRISTAL lo refleja.
+
+3) EL RADIO (VISUAL, EN EL CENTRO)
+- El panel estilo radio Pioneer del diseño, con el título de la canción actual DESPLAZÁNDOSE en su pantalla de puntos (marquesina) y los controles básicos de reproducción (anterior, play/pausa, siguiente) funcionales.
+- LA LUZ DEL ARO CAMBIA DE COLOR CON LA MÚSICA: el color del aro luminoso sigue el nivel de bajo en vivo (energía 30–120 Hz): suave/azul con poco bajo, subiendo por morado y rosado hasta rojo con el bajo fuerte, con transiciones suaves (sin parpadeos bruscos). Es el comportamiento del video de referencia.
+- Al tocar el radio se va al Reproductor normal.
+
+4) PANEL «Bass Restorer» — RESTAURADOR DE BAJOS
+- «Sweep» (40–110 Hz): la frecuencia central del restaurador.
+- «Wide» (0–100 %): el ancho de la zona restaurada (Q).
+- «Level» (0–100 %): cuánto restaurador se mezcla.
+- Implementación: restaurador armónico de bajos — refuerza la fundamental en la zona del Sweep generando armónicos controlados (waveshaper + filtro paso-banda centrado en el Sweep con el ancho de Wide, mezclado según Level), para que las canciones con poco bajo «aparezca» el grave. Todo por debajo del limitador de la Protección de bocinas.
+- CLAVE (lo que pidió el usuario viendo la referencia): al mover Sweep, Wide o Level, el cambio se ESCUCHA al instante y la curva del CRISTAL cambia de forma en vivo, centrada donde está el Sweep.
+
+COMPORTAMIENTO GENERAL — TODO CONECTADO EN VIVO
+- Ningún control de esta pantalla necesita «aplicar»: todo actúa en tiempo real sobre la reproducción, y cada medidor, la curva, el LIMITER GR y el color del radio responden al momento.
+- Al salir de la pantalla, los ajustes del procesador QUEDAN activos (es una vista del motor, no un modo aparte) y guardados en DataStore.
+- Se entra desde Inicio (botón «En vivo») y desde Efectos.
+- Si el interruptor general del EQ está apagado, la pantalla se muestra atenuada con el aviso «El ecualizador está desactivado» y el interruptor para encenderlo.
+
+ENTREGA
+- El proyecto completo actualizado, compilando en GitHub Actions (assembleDebug + testDebugUnitTest en verde).
+- README actualizado con la pantalla 55 (Procesador en Vivo) y el total de pantallas (55).
+- Comentarios en español en el código nuevo.
