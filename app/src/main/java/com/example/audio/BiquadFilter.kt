@@ -230,13 +230,13 @@ class BiquadFilter(private val maxChannels: Int = 8) {
         curA2 = targetA2
     }
 
-    fun stepRamp(channelZeroSample: Boolean) {
+    fun stepRamp(channelZeroSample: Boolean, slewCoeff: Double = 0.002) {
         if (!channelZeroSample) return
-        if (!smoothTransitions) {
+        if (!smoothTransitions || slewCoeff >= 0.999) {
             snapCoefficients()
             return
         }
-        val slew = 0.012
+        val slew = slewCoeff.coerceIn(0.0002, 1.0)
         curB0 += (targetB0 - curB0) * slew
         curB1 += (targetB1 - curB1) * slew
         curB2 += (targetB2 - curB2) * slew

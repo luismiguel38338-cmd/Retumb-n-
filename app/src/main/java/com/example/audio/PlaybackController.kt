@@ -27,7 +27,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 data class PlaybackUiState(
     val currentTrack: Track? = null,
@@ -76,7 +80,32 @@ class PlaybackController(
     var onSaveResumeCallback: ((Track, Long, Long) -> Unit)? = null
     var onWidgetSyncCallback: ((Track?, Boolean) -> Unit)? = null
 
+    companion object {
+        private const val PERCEPTUAL_CURVE_K = 2.2
+
+        fun sliderFractionToPerceptualStreamFraction(sliderFraction: Float): Float {
+            val s = sliderFraction.coerceIn(0f, 1f).toDouble()
+            if (s <= 0.0) return 0f
+            if (s >= 1.0) return 1f
+            val expK = exp(PERCEPTUAL_CURVE_K)
+            return ((exp(PERCEPTUAL_CURVE_K * s) - 1.0) / (expK - 1.0))
+                .toFloat()
+                .coerceIn(0f, 1f)
+        }
+
+        fun streamFractionToSliderFraction(streamFraction: Float): Float {
+            val y = streamFraction.coerceIn(0f, 1f).toDouble()
+            if (y <= 0.0) return 0f
+            if (y >= 1.0) return 1f
+            val expK = exp(PERCEPTUAL_CURVE_K)
+            return (ln(1.0 + y * (expK - 1.0)) / PERCEPTUAL_CURVE_K)
+                .toFloat()
+                .coerceIn(0f, 1f)
+        }
+    }
+
     private var consecutiveErrorSkips = 0
+    private var lastKnownSystemVolumeStep = -1
 
     private val _playbackErrorFlow = MutableStateFlow<String?>(null)
     val playbackErrorFlow: StateFlow<String?> = _playbackErrorFlow.asStateFlow()
@@ -207,6 +236,10 @@ class PlaybackController(
 
     private fun applySpeedAndPitchToPlayer(controller: MediaController) {
         val pitchFactor = 2.0.pow(pitchSemi / 12.0).toFloat().coerceIn(0.5f, 2.0f)
+        val current = controller.playbackParameters
+        if (abs(current.speed - speedVal) < 0.005f && abs(current.pitch - pitchFactor) < 0.005f) {
+            return
+        }
         runCatching {
             controller.playbackParameters = PlaybackParameters(speedVal, pitchFactor)
         }
@@ -432,10 +465,14 @@ class PlaybackController(
         val ceiling = (safeVolumeLimitPct / 100f).coerceIn(0.5f, 1f)
         val clamped = fraction.coerceIn(0f, ceiling)
         _state.update { it.copy(volumeFraction = clamped) }
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val targetStep = (clamped * maxVol).toInt().coerceIn(0, maxVol)
-        runCatching {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val perceptual = sliderFractionToPerceptualStreamFraction(clamped)
+        val targetStep = (perceptual * maxVol).roundToInt().coerceIn(0, maxVol)
+        if (targetStep != lastKnownSystemVolumeStep) {
+            lastKnownSystemVolumeStep = targetStep
+            runCatching {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+            }
         }
     }
 
@@ -569,12 +606,21 @@ class PlaybackController(
                             }
                         }
 
+                        val currentSysStep = runCatching {
+                            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        }.getOrDefault(lastKnownSystemVolumeStep)
+                        val updatedVolume = if (currentSysStep != lastKnownSystemVolumeStep) {
+                            readSystemVolumeFraction()
+                        } else {
+                            _state.value.volumeFraction
+                        }
+
                         _state.update {
                             it.copy(
                                 positionMs = pos,
                                 durationMs = dur,
                                 isPlaying = controller.isPlaying,
-                                volumeFraction = readSystemVolumeFraction(),
+                                volumeFraction = updatedVolume,
                             )
                         }
                     }
@@ -615,26 +661,19 @@ class PlaybackController(
     }
 
     private fun refreshArtworkForNotification() {
-        val controller = mediaController ?: return
-        val track = _state.value.currentTrack ?: return
-        if (lastLoadedArtTrackId == track.id) return
-        lastLoadedArtTrackId = track.id
-
-        scope.launch {
-            val artBytes = mediaStoreRepository.extractArtworkBytes(track)
-            val idx = controller.currentMediaItemIndex
-            val item = controller.currentMediaItem
-            if (idx >= 0 && item != null && item.mediaId == track.id.toString() && artBytes != null) {
-                val updated = track.toMediaItem(artBytes)
-                controller.replaceMediaItem(idx, updated)
-            }
-        }
+        // La portada inicial (albumArtUri) ya se adjunta en Track.toMediaItem().
+        // Evitamos replaceMediaItem() en mitad de la reproducción para cero micro-cortes de audio.
+        lastLoadedArtTrackId = _state.value.currentTrack?.id
     }
 
     private fun readSystemVolumeFraction(): Float {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curr = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        return (curr.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+        val curr = runCatching {
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }.getOrDefault(0).coerceIn(0, maxVol)
+        lastKnownSystemVolumeStep = curr
+        val rawFraction = (curr.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+        return streamFractionToSliderFraction(rawFraction)
     }
 
     private fun Track.toMediaItem(artworkBytes: ByteArray?): MediaItem {

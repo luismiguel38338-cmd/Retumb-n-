@@ -373,11 +373,6 @@ fun EqualizerScreen(
             showPreviousAndLabel = true,
             modifier = Modifier.widthIn(max = 620.dp),
         )
-
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.DSP,
-            onTabSelected = onNavigateTab,
-        )
     }
 }
 

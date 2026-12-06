@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import com.example.audio.BiquadFilter
 import com.example.audio.HeadsetTapAction
+import com.example.audio.PlaybackController
 import com.example.audio.RetumberoAudioProcessor
 import com.example.audio.classifyHeadsetTapCount
 import com.example.audio.computeRta31AdviceAndCurve
@@ -33,6 +34,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sin
 
 class ExampleUnitTest {
@@ -293,65 +295,73 @@ class ExampleUnitTest {
 
     @Test
     fun pro_31_band_eq_boosts_1khz_band_when_enabled() {
-        val processor = RetumberoAudioProcessor()
-        processor.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
-        processor.flush()
-
-        val proGains = MutableList(31) { 0f }
-        proGains[17] = 8f // +8 dB a 1000 Hz en 31 bandas ISO
-        processor.updateSettings(
-            equalizer = EqualizerState(
-                enabled = true,
-                preset = EqPreset.CUSTOM,
-                bandGainsDb = List(10) { 0f },
-                isProMode = true,
-                proBandGainsDb = proGains,
-                bassBoostPercent = 0,
-                virtualizerPercent = 0,
-            ),
-            effects = SoundEffectsState(
-                retumbeMode = false,
-                bassBoostEnabled = false,
-                surroundEnabled = false,
-                reverbEnabled = false,
-                volumeAmpEnabled = false,
-                nightCompressorEnabled = false,
-                subwooferMode = false,
-                vocalRemoverEnabled = false,
-                bassReverbEnabled = false,
-                stereoExpanderEnabled = false,
-            ),
-            settings = AppSettings(
-                speakerProtection = false,
-                safeVolumeLimitPercent = 100,
-                smoothEqTransitions = false,
-            ),
-            liveProcessor = LiveProcessorState(active = false),
-            bassEngine = BassEngineState(enabled = false),
-        )
-
         val frames = 1536
-        val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until frames) {
-            val sample = (4000.0 * sin(2.0 * Math.PI * 1000.0 * i / 48000.0)).toInt().toShort()
-            inBuf.putShort(sample)
-            inBuf.putShort(sample)
-        }
-        inBuf.flip()
+        fun measure1KhzPeak(proGains: List<Float>): Int {
+            val processor = RetumberoAudioProcessor()
+            processor.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+            processor.flush()
+            processor.updateSettings(
+                equalizer = EqualizerState(
+                    enabled = true,
+                    preset = EqPreset.CUSTOM,
+                    bandGainsDb = List(10) { 0f },
+                    isProMode = true,
+                    proBandGainsDb = proGains,
+                    bassBoostPercent = 0,
+                    virtualizerPercent = 0,
+                ),
+                effects = SoundEffectsState(
+                    retumbeMode = false,
+                    bassBoostEnabled = false,
+                    surroundEnabled = false,
+                    reverbEnabled = false,
+                    volumeAmpEnabled = false,
+                    nightCompressorEnabled = false,
+                    subwooferMode = false,
+                    vocalRemoverEnabled = false,
+                    bassReverbEnabled = false,
+                    stereoExpanderEnabled = false,
+                ),
+                settings = AppSettings(
+                    speakerProtection = false,
+                    safeVolumeLimitPercent = 100,
+                    smoothEqTransitions = false,
+                ),
+                liveProcessor = LiveProcessorState(active = false),
+                bassEngine = BassEngineState(enabled = false),
+            )
 
-        processor.queueInput(inBuf)
-        val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
-        var peakOut = 0
-        var idx = 0
-        while (outBuf.remaining() >= 4) {
-            val l = abs(outBuf.short.toInt())
-            outBuf.short // R
-            if (idx > 512) {
-                peakOut = maxOf(peakOut, l)
+            val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val sample = (4000.0 * sin(2.0 * Math.PI * 1000.0 * i / 48000.0)).toInt().toShort()
+                inBuf.putShort(sample)
+                inBuf.putShort(sample)
             }
-            idx++
+            inBuf.flip()
+
+            processor.queueInput(inBuf)
+            val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+            var peakOut = 0
+            var idx = 0
+            while (outBuf.remaining() >= 4) {
+                val l = abs(outBuf.short.toInt())
+                outBuf.short // R
+                if (idx > 512) {
+                    peakOut = maxOf(peakOut, l)
+                }
+                idx++
+            }
+            return peakOut
         }
-        assertTrue("Expected 31-band PRO 1kHz boost > 5500, was $peakOut", peakOut > 5500)
+
+        // Con headroom obligatorio de -6 dB + compensación negativa, el tono de 1 kHz con +8 dB
+        // debe superar claramente (> +6 dB) al nivel de referencia cuando solo está activo un efecto neutro.
+        val boostGains = MutableList(31) { 0f }.apply { this[17] = 8f }
+        val peakBoosted = measure1KhzPeak(boostGains)
+        assertTrue(
+            "Expected 31-band PRO 1kHz boost (> 3600 con headroom -6 dB), was $peakBoosted",
+            peakBoosted > 3600,
+        )
     }
 
     @Test
@@ -592,6 +602,125 @@ class ExampleUnitTest {
         assertEquals(31, EqPreset.CUSTOM.proGains31Db.size)
         EqPreset.CUSTOM.proGains31Db.forEach { gain ->
             assertTrue(gain in EQ_MIN_DB..EQ_MAX_DB)
+        }
+    }
+
+    @Test
+    fun mandatory_6db_headroom_and_envelope_limiter_prevent_clipping_at_minus_1_dbfs() {
+        val processor = RetumberoAudioProcessor()
+        processor.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        processor.updateSettings(
+            equalizer = EqualizerState(
+                enabled = true,
+                preset = EqPreset.HEAVY_BASS,
+                bandGainsDb = EqPreset.HEAVY_BASS.gainsDb,
+            ),
+            effects = SoundEffectsState(
+                retumbeMode = true,
+                bassBoostEnabled = true,
+                bassBoostPercent = 100,
+                volumeAmpEnabled = true,
+                volumeAmpPercent = 100,
+            ),
+            settings = AppSettings(
+                speakerProtection = true,
+                dangerousLevelWarning = true,
+                smoothEqTransitions = false,
+                safeVolumeLimitPercent = 100,
+            ),
+            bassEngine = BassEngineState(enabled = true, intensityPercent = 100, sweepHz = 45f, widthPercent = 50),
+        )
+
+        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_1DB).toInt() + 2
+        val frames = 2048
+        repeat(3) { block ->
+            val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val sample = (32767.0 * sin(2.0 * Math.PI * 65.0 * (block * frames + i) / 48000.0)).toInt().toShort()
+                inBuf.putShort(sample)
+                inBuf.putShort(sample)
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+            while (outBuf.remaining() >= 2) {
+                val mag = abs(outBuf.short.toInt())
+                assertTrue("Salida debe respetar techo brick-wall -1 dBFS ($ceilingPcm), fue $mag", mag <= ceilingPcm)
+            }
+        }
+    }
+
+    @Test
+    fun even_volume_replay_gain_applies_pre_dsp_and_still_respects_limiter_ceiling() {
+        val processor = RetumberoAudioProcessor()
+        processor.configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        processor.setTrackReplayGainLinear(2.0f)
+        processor.updateSettings(
+            equalizer = EqualizerState(enabled = true, preset = EqPreset.HEAVY_BASS, bandGainsDb = EqPreset.HEAVY_BASS.gainsDb),
+            effects = SoundEffectsState(),
+            settings = AppSettings(evenVolumeEnabled = true, speakerProtection = true, smoothEqTransitions = false),
+            bassEngine = BassEngineState(enabled = true, intensityPercent = 100, sweepHz = 45f, widthPercent = 50),
+        )
+
+        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_1DB).toInt() + 2
+        val frames = 1024
+        val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val sample = (30000.0 * sin(2.0 * Math.PI * 70.0 * i / 44100.0)).toInt().toShort()
+            inBuf.putShort(sample)
+            inBuf.putShort(sample)
+        }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+        val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+        while (outBuf.remaining() >= 2) {
+            val mag = abs(outBuf.short.toInt())
+            assertTrue("Con Volumen Parejo pre-DSP y limitador -1 dBFS nunca debe clipear ($ceilingPcm), fue $mag", mag <= ceilingPcm)
+        }
+    }
+
+    @Test
+    fun smooth_ramp_slew_coefficient_targets_40ms_window_and_biquad_ramps_gradually() {
+        val sr44 = 44100
+        val sr48 = 48000
+        val slew44 = RetumberoAudioProcessor.computeRampSlewCoeff(sr44)
+        val slew48 = RetumberoAudioProcessor.computeRampSlewCoeff(sr48)
+        // En ~40.5 ms (3 * tau), la respuesta exponencial debe completar ~95% del cambio
+        val residualAt35Ms = (1.0 - slew44).pow(sr44 * 0.035)
+        val residualAt45Ms = (1.0 - slew44).pow(sr44 * 0.045)
+        val residual48At45Ms = (1.0 - slew48).pow(sr48 * 0.045)
+        assertTrue("A 35 ms aún debe estar en rampa (> 0.05), fue $residualAt35Ms", residualAt35Ms > 0.05)
+        assertTrue("A 45 ms debe estar >= 95% asentado (< 0.05), fue $residualAt45Ms", residualAt45Ms < 0.05)
+        assertTrue("A 48 kHz en 45 ms debe estar >= 95% asentado (< 0.05), fue $residual48At45Ms", residual48At45Ms < 0.05)
+
+        val filter = BiquadFilter()
+        filter.setSmoothTransitions(true)
+        filter.configurePeaking(sr48, 100.0, 1.4, 8.0)
+        // Con rampa activa, tras unas pocas muestras el salto es mínimo y tras ~45 ms converge
+        repeat(10) { filter.stepRamp(true, slew48) }
+        val earlyOut = abs(filter.processSample(0, 1.0))
+        repeat((sr48 * 0.05).toInt()) { filter.stepRamp(true, slew48) }
+        assertTrue("La rampa inicial debe evitar saltos bruscos, earlyOut=$earlyOut", earlyOut < 1.35)
+    }
+
+    @Test
+    fun perceptual_logarithmic_volume_curve_is_monotonic_and_reversible() {
+        assertEquals(0f, PlaybackController.sliderFractionToPerceptualStreamFraction(0f), 0.0001f)
+        assertEquals(1f, PlaybackController.sliderFractionToPerceptualStreamFraction(1f), 0.0001f)
+
+        val midStream = PlaybackController.sliderFractionToPerceptualStreamFraction(0.5f)
+        assertTrue("A 50% de barra la curva perceptual debe atenuar (< 0.35), fue $midStream", midStream < 0.35f)
+
+        var prev = -0.01f
+        for (pct in 0..100) {
+            val slider = pct / 100f
+            val stream = PlaybackController.sliderFractionToPerceptualStreamFraction(slider)
+            assertTrue("La curva debe ser monótona creciente en $pct%", stream >= prev)
+            val roundTrip = PlaybackController.streamFractionToSliderFraction(stream)
+            assertEquals("Round-trip falló en $pct%", slider, roundTrip, 0.0005f)
+            prev = stream
         }
     }
 }

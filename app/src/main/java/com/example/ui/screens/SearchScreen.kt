@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +98,11 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
-    var selectedChip by remember { mutableStateOf(SearchFilterChip.ALL) }
+    var selectedChipName by rememberSaveable { mutableStateOf(SearchFilterChip.ALL.name) }
+    val selectedChip = remember(selectedChipName) {
+        SearchFilterChip.entries.firstOrNull { it.name == selectedChipName } ?: SearchFilterChip.ALL
+    }
+    val listState = rememberLazyListState()
 
     val displayedTracks = remember(searchQuery, filteredTracks, allTracks, favoriteIds, selectedChip) {
         val base = if (searchQuery.isBlank()) allTracks else filteredTracks
@@ -200,7 +206,7 @@ fun SearchScreen(
                                 chipShape,
                             )
                             .testTag("search_chip_${chip.name}")
-                            .clickable { selectedChip = chip }
+                            .clickable { selectedChipName = chip.name }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -244,6 +250,7 @@ fun SearchScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -389,10 +396,5 @@ fun SearchScreen(
                 modifier = Modifier.widthIn(max = 620.dp),
             )
         }
-
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.SEARCH,
-            onTabSelected = onNavigateTab,
-        )
     }
 }

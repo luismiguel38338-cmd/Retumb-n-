@@ -214,11 +214,6 @@ fun EffectsScreen(
             showPreviousAndLabel = false,
             modifier = Modifier.widthIn(max = 620.dp),
         )
-
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.DSP,
-            onTabSelected = onNavigateTab,
-        )
     }
 }
 

@@ -31,7 +31,7 @@ class AudioEffectsManager(
 
     fun attachToSession(sessionId: Int) {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
-        if (sessionId == currentSessionId && bassBoost != null) {
+        if (sessionId == currentSessionId) {
             applyStates(lastEqState, lastEffectsState, lastSettings, lastBassEngine)
             return
         }
@@ -39,33 +39,28 @@ class AudioEffectsManager(
         releaseEffects()
         currentSessionId = sessionId
 
-        var bassOk = false
-        var virtOk = false
-        var loudOk = false
-
+        // Desactivamos los efectos nativos que actúan DESPUÉS del AudioProcessor (como LoudnessEnhancer +12 dB
+        // o BassBoost apilado) para eliminar por completo la doble amplificación y la saturación post-limitador.
         runCatching {
-            bassBoost = BassBoost(0, sessionId).also {
-                bassOk = it.strengthSupported
-            }
+            bassBoost = BassBoost(0, sessionId).apply { enabled = false }
         }
         runCatching {
-            virtualizer = Virtualizer(0, sessionId).also {
-                virtOk = it.strengthSupported
-            }
+            virtualizer = Virtualizer(0, sessionId).apply { enabled = false }
         }
         runCatching {
-            presetReverb = PresetReverb(0, sessionId)
+            presetReverb = PresetReverb(0, sessionId).apply { enabled = false }
         }
         runCatching {
-            loudnessEnhancer = LoudnessEnhancer(sessionId).also {
-                loudOk = true
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                enabled = false
+                setTargetGain(0)
             }
         }
 
         audioProcessor.setHardwareCapabilities(
-            bassSupported = bassOk,
-            virtualizerSupported = virtOk,
-            loudnessSupported = loudOk,
+            bassSupported = false,
+            virtualizerSupported = false,
+            loudnessSupported = false,
         )
         applyStates(lastEqState, lastEffectsState, lastSettings, lastBassEngine)
     }
@@ -87,65 +82,6 @@ class AudioEffectsManager(
             settings = settings,
             bassEngine = bassEngine,
         )
-
-        val masterActive = equalizer.enabled
-
-        runCatching {
-            bassBoost?.let { bb ->
-                val enabled = masterActive && (effects.retumbeMode || effects.subwooferMode || effects.bassBoostEnabled)
-                val pct = when {
-                    !masterActive -> 0
-                    effects.retumbeMode -> max(effects.bassBoostPercent, 95)
-                    effects.subwooferMode -> max(effects.subwooferLevelPercent, effects.bassBoostPercent)
-                    effects.bassBoostEnabled -> effects.bassBoostPercent
-                    else -> equalizer.bassBoostPercent
-                }
-                bb.enabled = enabled && pct > 0
-                if (bb.enabled && bb.strengthSupported) {
-                    bb.setStrength(((pct.coerceIn(0, 100) / 100f) * 1000f).toInt().toShort())
-                }
-            }
-        }
-
-        runCatching {
-            virtualizer?.let { virt ->
-                val pct = when {
-                    !masterActive -> 0
-                    effects.surroundEnabled -> effects.surroundPercent
-                    else -> equalizer.virtualizerPercent
-                }
-                virt.enabled = masterActive && pct > 0
-                if (virt.enabled && virt.strengthSupported) {
-                    virt.setStrength(((pct.coerceIn(0, 100) / 100f) * 1000f).toInt().toShort())
-                }
-            }
-        }
-
-        runCatching {
-            presetReverb?.let { rev ->
-                val active = masterActive && effects.reverbEnabled && effects.reverbPercent > 0
-                rev.enabled = active
-                if (active) {
-                    rev.preset = effects.reverbType.androidPreset
-                }
-            }
-        }
-
-        runCatching {
-            loudnessEnhancer?.let { le ->
-                val active = masterActive && (effects.retumbeMode || (effects.volumeAmpEnabled && effects.volumeAmpPercent > 0))
-                le.enabled = active
-                if (active) {
-                    val safeScale = (settings.safeVolumeLimitPercent.coerceIn(50, 100) / 100f)
-                    val gainMb = if (effects.retumbeMode) {
-                        (750 + (effects.volumeAmpPercent * 4)) * safeScale
-                    } else {
-                        (effects.volumeAmpPercent * 9) * safeScale
-                    }
-                    le.setTargetGain(gainMb.toInt().coerceIn(0, 1200))
-                }
-            }
-        }
     }
 
     fun releaseEffects() {

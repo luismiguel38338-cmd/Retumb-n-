@@ -30,8 +30,9 @@ Barra fija inferior en pantallas principales: **`INICIO · MI MÚSICA · BUSCAR 
 
 ## Arquitectura DSP en tiempo real y optimización
 
-- **Cero asignaciones en vivo**: `RetumberoAudioProcessor` procesa buffers PCM de 16 bits con pools rotativos y líneas de retardo circular pre-asignadas hasta 192 kHz, sin asignaciones en el hilo de audio (`queueInput`).
-- **Protección de bocinas y límite seguro**: limitador brick-wall final + rampa suave anti-chasquidos en todos los filtros Biquad + aviso automático de nivel peligroso.
+- **Gain staging limpio y headroom obligatorio**: headroom previo de **-6 dB** + compensación negativa dinámica antes de aplicar EQ de 31 bandas o Motor de Bajo, normalización *Volumen parejo* aplicada pre-DSP, limitador de pico brick-wall real con envolvente (`-1 dBFS`, ataque rápido ~0.5 ms y liberación suave ~80 ms) sin *waveshaping* `tanh`, y rampas exponenciales calibradas a `sampleRate` (~40 ms) para evitar clics y distorsión.
+- **Un solo punto de control de volumen**: la barra de volumen usa una curva logarítmica/perceptual directa sobre `STREAM_MUSIC` (sin `LoudnessEnhancer` nativo ni doble escalado PCM), con búferes PCM generosos (`DefaultAudioTrackBufferSizeProvider` / `DefaultLoadControl`) y cero asignaciones o lecturas de reloj dentro de `queueInput`.
+- **Navegación estable sin rebotes**: único `NavHost` y único `NavController` de nivel superior (`launchSingleTop`, `restoreState`, `popUpTo` con `saveState`), barra inferior derivada de `currentBackStackEntryAsState()`, estado de pestañas y scroll preservado con `rememberSaveable`, y protección contra doble toque o retroceso fuera de `Lifecycle.State.STARTED`.
 - **Rendimiento para bibliotecas masivas (+10 000 canciones)**: escaneo progresivo por lotes en `Dispatchers.IO`, filtros/ordenamientos en `Dispatchers.Default`, caché acotada de carátulas en `Coil` (15 % RAM + 48 MB en disco) y salto automático seguro ante archivos dañados.
 - **Herramientas adicionales incluidas**: Modo Fiesta, Prueba de Bocinas (`AudioTrack`), Crear Tono / Cortador de Canciones, Modo Carro, Grabadora de Voz, Bucle A–B, Quita la Voz, Analizador RTA, Control sin Tocar, Modo Bolsillo, Memoria de Volumen por Salida, Android Auto y Widgets `4×2` / `4×1`.
 

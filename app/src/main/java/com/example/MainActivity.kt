@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -41,9 +42,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +68,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.audio.EXTRA_ALARM_RING
+import com.example.ui.components.RetumberoBottomBar
 import com.example.ui.components.ToolsHubSheet
+import com.example.ui.components.bottomTabForDestination
 import com.example.ui.navigation.RetumberoRoute
 import com.example.ui.screens.AbRepeatScreen
 import com.example.ui.screens.AlarmRingingScreen
@@ -274,14 +279,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class StartupPhase {
-    SPLASH,
-    TERMS,
-    INITIAL_SETUP,
-    TUTORIAL_ON_HOME,
-    READY,
-}
-
 @Composable
 private fun RetumberoRoot(viewModel: MusicViewModel) {
     val context = LocalContext.current
@@ -333,39 +330,34 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
         viewModel.syncSystemVolume()
     }
 
-    // Flujo de entrada RETUMBÓN RD:
-    // 1. Bienvenida (~1s) mientras carga la biblioteca detrás ->
-    // 2. Términos y Condiciones (solo primera vez) ->
-    // 3. Panel Configura tu App (solo primera vez) ->
-    // 4. Biblioteca (y en inicios siguientes, Bienvenida -> Biblioteca directo)
+    // Flujo de entrada RETUMBÓN RD dentro del único NavHost:
+    // 1. Bienvenida (~1s) -> 2. Términos (solo 1ra vez) -> 3. Configura tu App (solo 1ra vez) -> 4. Biblioteca
     val termsAccepted by viewModel.termsAccepted.collectAsStateWithLifecycle()
     val initialSetupCompleted by viewModel.initialSetupCompleted.collectAsStateWithLifecycle()
-    var splashTimerFinished by remember { mutableStateOf(false) }
-    var startupPhase by remember { mutableStateOf(StartupPhase.SPLASH) }
+    var showTutorialOverlay by rememberSaveable { mutableStateOf(false) }
     var tutorialStepIndex by remember { mutableIntStateOf(0) }
     val tutorialZoneBounds = remember { mutableStateMapOf<Int, Rect>() }
 
-    LaunchedEffect(splashTimerFinished, termsAccepted, initialSetupCompleted) {
-        if (splashTimerFinished && startupPhase == StartupPhase.SPLASH) {
-            val accepted = termsAccepted ?: return@LaunchedEffect
-            val configured = initialSetupCompleted ?: return@LaunchedEffect
-            startupPhase = when {
-                !accepted -> StartupPhase.TERMS
-                !configured -> StartupPhase.INITIAL_SETUP
-                else -> StartupPhase.READY
-            }
-        }
+    val navController = rememberNavController()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val activeBottomTab = remember(currentBackStackEntry) {
+        bottomTabForDestination(currentBackStackEntry?.destination)
+    }
+    val isOnboardingDestination = remember(currentBackStackEntry) {
+        val dest = currentBackStackEntry?.destination
+        dest == null ||
+            dest.hasRoute<RetumberoRoute.Splash>() ||
+            dest.hasRoute<RetumberoRoute.TermsConditions>() ||
+            dest.hasRoute<RetumberoRoute.InitialSetup>()
     }
 
-    // En inicios posteriores ya aceptados, si falta el permiso de audio al entrar a READY lo solicita una vez
-    LaunchedEffect(startupPhase, hasAudioPermission, initialSetupCompleted) {
-        if (startupPhase == StartupPhase.READY && initialSetupCompleted == true && !hasAudioPermission && !askedRuntimeOnce) {
+    // En inicios posteriores ya aceptados, si falta el permiso de audio al entrar a la app lo solicita una vez
+    LaunchedEffect(isOnboardingDestination, hasAudioPermission, initialSetupCompleted) {
+        if (!isOnboardingDestination && initialSetupCompleted == true && !hasAudioPermission && !askedRuntimeOnce) {
             askedRuntimeOnce = true
             launchAudioPermissionDialog()
         }
     }
-
-    val navController = rememberNavController()
 
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val playbackErrorMessage by viewModel.playbackErrorMessage.collectAsStateWithLifecycle()
@@ -443,11 +435,24 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
     val liveProcessorState by viewModel.liveProcessorState.collectAsStateWithLifecycle()
     val liveTelemetry by viewModel.liveTelemetry.collectAsStateWithLifecycle()
 
-    var showToolsHubSheet by remember { mutableStateOf(false) }
+    var showToolsHubSheet by rememberSaveable { mutableStateOf(false) }
+    var lastNavigationMs by remember { mutableLongStateOf(0L) }
+
+    fun canDispatchNav(debounceMs: Long = 280L): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val entry = navController.currentBackStackEntry
+        val started = entry == null || entry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        if (!started || now - lastNavigationMs < debounceMs) return false
+        lastNavigationMs = now
+        return true
+    }
 
     fun navigateTopLevel(route: RetumberoRoute) {
+        if (!canDispatchNav()) return
+        val currentDest = navController.currentBackStackEntry?.destination
+        if (currentDest?.hasRoute(route::class) == true) return
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
+            popUpTo<RetumberoRoute.Library> {
                 saveState = true
             }
             launchSingleTop = true
@@ -455,20 +460,119 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
         }
     }
 
+    fun safeNavigate(route: RetumberoRoute) {
+        if (!canDispatchNav()) return
+        val currentDest = navController.currentBackStackEntry?.destination
+        val allowParameterizedReopen = route is RetumberoRoute.RingtoneMaker ||
+            route is RetumberoRoute.EditTrack ||
+            route is RetumberoRoute.ShareTrack ||
+            route is RetumberoRoute.SongCutter
+        if (!allowParameterizedReopen && currentDest?.hasRoute(route::class) == true) return
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    fun safePopBackStack() {
+        if (!canDispatchNav(250L)) return
+        if (navController.previousBackStackEntry != null) {
+            navController.popBackStack()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
-        if (startupPhase == StartupPhase.READY || startupPhase == StartupPhase.TUTORIAL_ON_HOME) {
-            Scaffold(
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (activeBottomTab != null) {
+                    RetumberoBottomBar(
+                        currentTab = activeBottomTab,
+                        onTabSelected = ::navigateTopLevel,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = RetumberoRoute.Splash,
                 ) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = RetumberoRoute.Library(),
-                    ) {
+                    composable<RetumberoRoute.Splash> {
+                        SplashScreen(
+                            readyToAdvance = termsAccepted != null && initialSetupCompleted != null,
+                            onFinished = {
+                                val currentIsSplash = navController.currentBackStackEntry?.destination
+                                    ?.hasRoute<RetumberoRoute.Splash>() == true
+                                if (!currentIsSplash) return@SplashScreen
+                                val target = when {
+                                    termsAccepted != true -> RetumberoRoute.TermsConditions
+                                    initialSetupCompleted != true -> RetumberoRoute.InitialSetup
+                                    else -> RetumberoRoute.Library()
+                                }
+                                navController.navigate(target) {
+                                    popUpTo<RetumberoRoute.Splash> { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+
+                    composable<RetumberoRoute.TermsConditions> {
+                        TermsConditionsScreen(
+                            onAcceptAndContinue = {
+                                if (!canDispatchNav()) return@TermsConditionsScreen
+                                viewModel.acceptTermsAndContinue()
+                                if (navController.previousBackStackEntry != null) {
+                                    navController.popBackStack()
+                                } else {
+                                    val target = if (initialSetupCompleted == true) {
+                                        RetumberoRoute.Library()
+                                    } else {
+                                        RetumberoRoute.InitialSetup
+                                    }
+                                    navController.navigate(target) {
+                                        popUpTo<RetumberoRoute.TermsConditions> { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    composable<RetumberoRoute.InitialSetup> {
+                        InitialSetupScreen(
+                            hasAudioPermission = hasAudioPermission,
+                            initialBassEngineEnabled = bassEngineState.enabled,
+                            initialSafeVolume90Enabled = settings.safeVolumeLimitPercent <= 90,
+                            initialSpeakerProtectionEnabled = settings.speakerProtection,
+                            initialAutoCoverArtEnabled = settings.autoCoverArtEnabled,
+                            onRequestAudioPermission = ::launchAudioPermissionDialog,
+                            onStartListening = { bassOn, safe90On, protectOn, autoCoversOn ->
+                                if (!canDispatchNav()) return@InitialSetupScreen
+                                viewModel.completeInitialSetup(
+                                    bassEngineEnabled = bassOn,
+                                    safeVolume90Enabled = safe90On,
+                                    speakerProtectionEnabled = protectOn,
+                                    autoCoverArtEnabled = autoCoversOn,
+                                )
+                                if (navController.previousBackStackEntry != null) {
+                                    navController.navigate(RetumberoRoute.Library()) {
+                                        popUpTo<RetumberoRoute.Library> { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                } else {
+                                    navController.navigate(RetumberoRoute.Library()) {
+                                        popUpTo<RetumberoRoute.InitialSetup> { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
+                    }
                     composable<RetumberoRoute.Home> {
                         HomeScreen(
                             playbackState = playbackState,
@@ -496,17 +600,17 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             },
                             onOpenPlayer = { navigateTopLevel(RetumberoRoute.Player) },
                             onOpenSettings = { navigateTopLevel(RetumberoRoute.Settings) },
-                            onOpenCarMode = { navController.navigate(RetumberoRoute.CarMode) },
-                            onOpenPartyMode = { navController.navigate(RetumberoRoute.PartyMode) },
-                            onOpenSpeakerTest = { navController.navigate(RetumberoRoute.SpeakerTest) },
+                            onOpenCarMode = { safeNavigate(RetumberoRoute.CarMode) },
+                            onOpenPartyMode = { safeNavigate(RetumberoRoute.PartyMode) },
+                            onOpenSpeakerTest = { safeNavigate(RetumberoRoute.SpeakerTest) },
                             onOpenRingtoneMaker = {
-                                navController.navigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
                             },
-                            onOpenSubwoofer = { navController.navigate(RetumberoRoute.SubwooferConnection) },
-                            onOpenFolders = { navController.navigate(RetumberoRoute.Folders) },
-                            onOpenVideos = { navController.navigate(RetumberoRoute.Videos) },
-                            onOpenVoiceRecorder = { navController.navigate(RetumberoRoute.VoiceRecorder) },
-                            onOpenLiveProcessor = { navController.navigate(RetumberoRoute.LiveProcessor) },
+                            onOpenSubwoofer = { safeNavigate(RetumberoRoute.SubwooferConnection) },
+                            onOpenFolders = { safeNavigate(RetumberoRoute.Folders) },
+                            onOpenVideos = { safeNavigate(RetumberoRoute.Videos) },
+                            onOpenVoiceRecorder = { safeNavigate(RetumberoRoute.VoiceRecorder) },
+                            onOpenLiveProcessor = { safeNavigate(RetumberoRoute.LiveProcessor) },
                             onOpenToolsHub = { showToolsHubSheet = true },
                             onRescanClick = viewModel::rescanLibrary,
                             onTutorialZoneBounds = { zoneIdx, rect ->
@@ -539,25 +643,25 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onNavigateBassEngine = { navigateTopLevel(RetumberoRoute.BassEngine) },
                             onNavigateEqualizer = { navigateTopLevel(RetumberoRoute.Equalizer) },
                             onNavigateEffects = { navigateTopLevel(RetumberoRoute.Effects) },
-                            onNavigateFolders = { navController.navigate(RetumberoRoute.Folders) },
+                            onNavigateFolders = { safeNavigate(RetumberoRoute.Folders) },
                             onNavigateToolsHub = { showToolsHubSheet = true },
-                            onNavigatePartyMode = { navController.navigate(RetumberoRoute.PartyMode) },
+                            onNavigatePartyMode = { safeNavigate(RetumberoRoute.PartyMode) },
                             onNavigateRingtoneMaker = { tid ->
-                                navController.navigate(RetumberoRoute.RingtoneMaker(tid))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(tid))
                             },
-                            onNavigateCarMode = { navController.navigate(RetumberoRoute.CarMode) },
-                            onNavigateSpeedPitch = { navController.navigate(RetumberoRoute.SpeedPitch) },
+                            onNavigateCarMode = { safeNavigate(RetumberoRoute.CarMode) },
+                            onNavigateSpeedPitch = { safeNavigate(RetumberoRoute.SpeedPitch) },
                             onNavigateEditTrack = { tid ->
-                                navController.navigate(RetumberoRoute.EditTrack(tid))
+                                safeNavigate(RetumberoRoute.EditTrack(tid))
                             },
                             onNavigateShareTrack = { tid ->
-                                navController.navigate(RetumberoRoute.ShareTrack(tid))
+                                safeNavigate(RetumberoRoute.ShareTrack(tid))
                             },
-                            onNavigateCastToTv = { navController.navigate(RetumberoRoute.CastToTv) },
-                            onNavigateFloatingPlayer = { navController.navigate(RetumberoRoute.FloatingPlayer) },
-                            onNavigateAbRepeat = { navController.navigate(RetumberoRoute.AbRepeat) },
-                            onNavigateVocalRemover = { navController.navigate(RetumberoRoute.VocalRemover) },
-                            onNavigateSongCutter = { tid -> navController.navigate(RetumberoRoute.SongCutter(tid)) },
+                            onNavigateCastToTv = { safeNavigate(RetumberoRoute.CastToTv) },
+                            onNavigateFloatingPlayer = { safeNavigate(RetumberoRoute.FloatingPlayer) },
+                            onNavigateAbRepeat = { safeNavigate(RetumberoRoute.AbRepeat) },
+                            onNavigateVocalRemover = { safeNavigate(RetumberoRoute.VocalRemover) },
+                            onNavigateSongCutter = { tid -> safeNavigate(RetumberoRoute.SongCutter(tid)) },
                             onNavigateTab = ::navigateTopLevel,
                         )
                     }
@@ -604,9 +708,9 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             },
                             onOpenPlayer = { navigateTopLevel(RetumberoRoute.Player) },
                             onOpenSettings = { navigateTopLevel(RetumberoRoute.Settings) },
-                            onOpenEqPerSong = { navController.navigate(RetumberoRoute.EqPerSong) },
-                            onOpenAutoGenreEq = { navController.navigate(RetumberoRoute.AutoGenreEq) },
-                            onOpenRtaAnalyzer = { navController.navigate(RetumberoRoute.RtaAnalyzer) },
+                            onOpenEqPerSong = { safeNavigate(RetumberoRoute.EqPerSong) },
+                            onOpenAutoGenreEq = { safeNavigate(RetumberoRoute.AutoGenreEq) },
+                            onOpenRtaAnalyzer = { safeNavigate(RetumberoRoute.RtaAnalyzer) },
                             onSelectDspRoute = ::navigateTopLevel,
                             onNavigateTab = ::navigateTopLevel,
                         )
@@ -620,7 +724,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             playbackState = playbackState,
                             isFavorite = isFav,
                             onBackToDspRack = { navigateTopLevel(RetumberoRoute.BassEngine) },
-                            onOpenOutputRoute = { navController.navigate(RetumberoRoute.SubwooferConnection) },
+                            onOpenOutputRoute = { safeNavigate(RetumberoRoute.SubwooferConnection) },
                             onToggleBassReverb = viewModel::setBassReverbEnabled,
                             onBassReverbAmountChange = viewModel::setBassReverbAmountPercent,
                             onToggleStereoExpander = viewModel::setStereoExpanderEnabled,
@@ -673,17 +777,17 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onDeletePlaylist = viewModel::deletePlaylist,
                             onPlayPauseClick = viewModel::togglePlayPause,
                             onOpenPlayer = { navigateTopLevel(RetumberoRoute.Player) },
-                            onOpenVoiceSearch = { navController.navigate(RetumberoRoute.VoiceSearch) },
-                            onOpenSortLibrary = { navController.navigate(RetumberoRoute.SortLibrary) },
-                            onOpenNewSongsScan = { navController.navigate(RetumberoRoute.NewSongsScan) },
-                            onOpenGenresExplore = { navController.navigate(RetumberoRoute.GenresExplore) },
-                            onOpenSongCutter = { tid -> navController.navigate(RetumberoRoute.SongCutter(tid)) },
+                            onOpenVoiceSearch = { safeNavigate(RetumberoRoute.VoiceSearch) },
+                            onOpenSortLibrary = { safeNavigate(RetumberoRoute.SortLibrary) },
+                            onOpenNewSongsScan = { safeNavigate(RetumberoRoute.NewSongsScan) },
+                            onOpenGenresExplore = { safeNavigate(RetumberoRoute.GenresExplore) },
+                            onOpenSongCutter = { tid -> safeNavigate(RetumberoRoute.SongCutter(tid)) },
                             onOpenRingtoneMaker = { tid ->
-                                navController.navigate(RetumberoRoute.RingtoneMaker(tid))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(tid))
                             },
-                            onEditTrack = { tid -> navController.navigate(RetumberoRoute.EditTrack(tid)) },
-                            onShareTrack = { tid -> navController.navigate(RetumberoRoute.ShareTrack(tid)) },
-                            onOpenFolders = { navController.navigate(RetumberoRoute.Folders) },
+                            onEditTrack = { tid -> safeNavigate(RetumberoRoute.EditTrack(tid)) },
+                            onShareTrack = { tid -> safeNavigate(RetumberoRoute.ShareTrack(tid)) },
+                            onOpenFolders = { safeNavigate(RetumberoRoute.Folders) },
                             onOpenSettings = { navigateTopLevel(RetumberoRoute.Settings) },
                             onOpenToolsHub = { showToolsHubSheet = true },
                             onRescanLibrary = viewModel::rescanLibrary,
@@ -706,12 +810,12 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onPreviousClick = viewModel::previousTrack,
                             onNextClick = viewModel::nextTrack,
                             onOpenPlayer = { navigateTopLevel(RetumberoRoute.Player) },
-                            onOpenVoiceSearch = { navController.navigate(RetumberoRoute.VoiceSearch) },
-                            onOpenSongCutter = { tid -> navController.navigate(RetumberoRoute.SongCutter(tid)) },
+                            onOpenVoiceSearch = { safeNavigate(RetumberoRoute.VoiceSearch) },
+                            onOpenSongCutter = { tid -> safeNavigate(RetumberoRoute.SongCutter(tid)) },
                             onOpenRingtoneMaker = { tid ->
-                                navController.navigate(RetumberoRoute.RingtoneMaker(tid))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(tid))
                             },
-                            onEditTrack = { tid -> navController.navigate(RetumberoRoute.EditTrack(tid)) },
+                            onEditTrack = { tid -> safeNavigate(RetumberoRoute.EditTrack(tid)) },
                             onNavigateTab = ::navigateTopLevel,
                         )
                     }
@@ -728,15 +832,15 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onSelectCrossfade = viewModel::setCrossfadeSeconds,
                             onToggleGapless = viewModel::setGaplessPlayback,
                             onSelectSleepTimer = viewModel::setSleepTimer,
-                            onOpenSleepTimer = { navController.navigate(RetumberoRoute.SleepTimer) },
+                            onOpenSleepTimer = { safeNavigate(RetumberoRoute.SleepTimer) },
                             onToggleKeepScreenOn = viewModel::setKeepScreenOn,
                             onResetAllSettings = viewModel::resetAllSettings,
                             onWithdrawConsent = {
                                 viewModel.withdrawTermsConsent()
-                                startupPhase = StartupPhase.TERMS
+                                safeNavigate(RetumberoRoute.TermsConditions)
                             },
                             onRedoInitialSetup = {
-                                startupPhase = StartupPhase.INITIAL_SETUP
+                                safeNavigate(RetumberoRoute.InitialSetup)
                             },
                             onNavigateTab = ::navigateTopLevel,
                         )
@@ -755,13 +859,13 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onBassLightsChange = viewModel::setPartyBassLights,
                             onSensitivityChange = viewModel::setPartySensitivity,
                             onPlayPauseClick = viewModel::togglePlayPause,
-                            onBack = { navController.popBackStack() },
-                            onOpenCarMode = { navController.navigate(RetumberoRoute.CarMode) },
-                            onOpenSpeakerTest = { navController.navigate(RetumberoRoute.SpeakerTest) },
+                            onBack = { safePopBackStack() },
+                            onOpenCarMode = { safeNavigate(RetumberoRoute.CarMode) },
+                            onOpenSpeakerTest = { safeNavigate(RetumberoRoute.SpeakerTest) },
                             onOpenRingtoneMaker = {
-                                navController.navigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
                             },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
                         )
                     }
 
@@ -776,11 +880,11 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onToggleTone = viewModel::toggleSpeakerTest,
                             onSelectChannel = viewModel::toggleSpeakerChannel,
                             onStopTone = viewModel::stopSpeakerTest,
-                            onBack = { navController.popBackStack() },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onOpenPartyMode = { navController.navigate(RetumberoRoute.PartyMode) },
+                            onBack = { safePopBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onOpenPartyMode = { safeNavigate(RetumberoRoute.PartyMode) },
                             onOpenRingtoneMaker = {
-                                navController.navigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
+                                safeNavigate(RetumberoRoute.RingtoneMaker(playbackState.currentTrack?.id))
                             },
                         )
                     }
@@ -800,8 +904,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onTogglePreview = viewModel::toggleRingtonePreview,
                             onStopPreview = viewModel::stopRingtonePreview,
                             onSaveTone = viewModel::saveRingtone,
-                            onBack = { navController.popBackStack() },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
                         )
                     }
 
@@ -815,10 +919,10 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onSeekTo = viewModel::seekTo,
                             onToggleRetumbe = viewModel::toggleRetumbeMode,
                             onOpenEqualizer = { navigateTopLevel(RetumberoRoute.Equalizer) },
-                            onOpenPartyMode = { navController.navigate(RetumberoRoute.PartyMode) },
-                            onOpenSpeakerTest = { navController.navigate(RetumberoRoute.SpeakerTest) },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onExitCarMode = { navController.popBackStack() },
+                            onOpenPartyMode = { safeNavigate(RetumberoRoute.PartyMode) },
+                            onOpenSpeakerTest = { safeNavigate(RetumberoRoute.SpeakerTest) },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onExitCarMode = { safePopBackStack() },
                         )
                     }
 
@@ -833,9 +937,9 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onStopDiscovery = viewModel::stopTvDiscovery,
                             onOpenBluetoothSettings = viewModel::openBluetoothSettings,
                             onApplyChanges = viewModel::applySubwooferAndOutput,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
-                            onOpenElBajo = { navController.navigate(RetumberoRoute.ElBajo) },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
+                            onOpenElBajo = { safeNavigate(RetumberoRoute.ElBajo) },
                         )
                     }
 
@@ -850,7 +954,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             allTracks = allTracks,
                             initialTrack = initialTrack,
                             onSaveChanges = viewModel::saveEditedTrack,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -860,7 +964,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onBuildDeleteIntent = viewModel::buildDuplicateDeleteIntent,
                             onDeleteLegacy = viewModel::deleteDuplicatesLegacy,
                             onRefreshLibrary = viewModel::rescanLibrary,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -874,7 +978,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         ShareTrackScreen(
                             allTracks = allTracks,
                             initialTrack = initialTrack,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -888,7 +992,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onStopRecording = viewModel::stopVoiceRecordingAndSave,
                             onPlayRecording = viewModel::playVoiceRecording,
                             onDeleteRecording = viewModel::deleteVoiceRecording,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -897,8 +1001,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             currentSpeed = settings.playbackSpeed,
                             currentPitchSemitones = settings.playbackPitchSemitones,
                             onApplySpeedPitch = viewModel::setSpeedAndPitch,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -907,8 +1011,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             lastBackupMs = lastBackupMs,
                             onExportBackup = viewModel::exportBackupToUri,
                             onImportBackup = viewModel::restoreBackupFromUri,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -918,8 +1022,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             allTracks = allTracks,
                             canScheduleExact = viewModel::canScheduleExactAlarms,
                             onSaveAlarm = viewModel::saveMusicAlarm,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -929,9 +1033,9 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             allTracks = allTracks,
                             currentTrackId = playbackState.currentTrack?.id,
                             onPlayTrack = viewModel::playTrack,
-                            onOpenHiddenFolders = { navController.navigate(RetumberoRoute.HiddenFolders) },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenHiddenFolders = { safeNavigate(RetumberoRoute.HiddenFolders) },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -942,8 +1046,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onAddPickedVideoUri = viewModel::addPickedVideoUri,
                             onPauseMusicPlayback = viewModel::pauseIfPlaying,
                             onOpenEqualizer = { navigateTopLevel(RetumberoRoute.Equalizer) },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -956,8 +1060,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             scanProgress = evenVolumeProgress,
                             onToggleEnabled = viewModel::setEvenVolumeEnabled,
                             onAnalyzeLibrary = viewModel::analyzeAllTracksReplayGain,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -965,8 +1069,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         HiddenFoldersScreen(
                             folders = folders,
                             onToggleHiddenFolder = viewModel::toggleHiddenFolder,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -979,8 +1083,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onRefreshRoutes = viewModel::refreshTvRoutes,
                             onSelectDevice = viewModel::selectTvRoute,
                             onOpenCastSettings = viewModel::openCastSettings,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -992,9 +1096,9 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             trackCount = allTracks.size,
                             onToggleEq = viewModel::toggleEqualizerEnabled,
                             onToggleRetumbe = viewModel::toggleRetumbeMode,
-                            onOpenCarMode = { navController.navigate(RetumberoRoute.CarMode) },
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenCarMode = { safeNavigate(RetumberoRoute.CarMode) },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1007,8 +1111,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             statusMessage = coverSearchStatus,
                             isOnline = viewModel::isNetworkAvailable,
                             onSearchMissingCovers = viewModel::searchMissingCovers,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1021,8 +1125,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             estimateSizeMb = viewModel::estimateConvertSizeMb,
                             onConvertTrack = viewModel::convertTrackOffline,
                             onClearStatus = viewModel::clearConvertStatus,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1032,8 +1136,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             sensitivity = settings.shakeSensitivity,
                             onToggleEnabled = viewModel::setShakeToChangeEnabled,
                             onSensitivityChange = viewModel::setShakeSensitivity,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1042,8 +1146,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             history = playbackHistory,
                             allTracks = allTracks,
                             onPlayTrack = viewModel::playTrack,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1052,8 +1156,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             resumeItems = resumeItems,
                             allTracks = allTracks,
                             onResumeTrack = viewModel::resumeTrackFromProgress,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1063,8 +1167,8 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             currentTrack = playbackState.currentTrack,
                             isPlaying = playbackState.isPlaying,
                             onSetFloatingEnabled = viewModel::setFloatingPlayerEnabled,
-                            onOpenSettings = { navController.navigate(RetumberoRoute.Settings) },
-                            onBack = { navController.popBackStack() },
+                            onOpenSettings = { safeNavigate(RetumberoRoute.Settings) },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1089,7 +1193,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                                 (7..9).forEach { viewModel.updateEqBand(it, db) }
                             },
                             onToggleRetumbeMode = viewModel::toggleRetumbeMode,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1104,7 +1208,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onSaveCurrentForTrack = viewModel::saveCurrentEqForTrack,
                             onRemoveSavedTrack = viewModel::removeSavedTrackEq,
                             onClearAllSaved = viewModel::clearAllSavedTrackEq,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1112,7 +1216,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         VoiceSearchScreen(
                             allTracks = allTracks,
                             onPlayTrack = viewModel::playTrack,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1127,7 +1231,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onToggleNext = viewModel::setTouchlessNextEnabled,
                             onTogglePrev = viewModel::setTouchlessPrevEnabled,
                             onSelectSensitivity = viewModel::setTouchlessSensitivity,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1137,7 +1241,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onStartListening = viewModel::startRtaAnalyzer,
                             onStopListening = viewModel::stopRtaAnalyzer,
                             onApplySuggestion = viewModel::applyRtaSuggestionToEqualizer,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1150,7 +1254,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onVolumeChange = viewModel::setLiveMicVolume,
                             onEchoChange = viewModel::setLiveMicEcho,
                             onReverbChange = viewModel::setLiveMicReverb,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1160,7 +1264,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             playbackState = playbackState,
                             onToggleVocalRemover = viewModel::setVocalRemoverEnabled,
                             onVocalRemoverPercentChange = viewModel::setVocalRemoverPercent,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1170,7 +1274,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             allTracks = allTracks,
                             resolveGenre = viewModel::resolveTrackGenreLabel,
                             onPlayTrack = viewModel::playTrack,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1183,7 +1287,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onClearAb = viewModel::clearAbLoop,
                             onSeekTo = viewModel::seekTo,
                             onPlayPauseClick = viewModel::togglePlayPause,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1191,7 +1295,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         WidgetGuideScreen(
                             playbackState = playbackState,
                             retumbeActive = fxState.retumbeMode,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1207,7 +1311,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             genrePresetMap = genrePresetMap,
                             onToggleAutoGenreEq = viewModel::setAutoGenreEqEnabled,
                             onSetGenrePreset = viewModel::setGenrePresetMapping,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1219,7 +1323,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             endOfTrackActive = playbackState.sleepTimerEndOfTrack,
                             onActivateTimer = viewModel::activateSleepTimer,
                             onCancelTimer = viewModel::cancelSleepTimerNow,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1232,7 +1336,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onToggleWiredUnplug = viewModel::setPauseOnWiredUnplug,
                             onToggleBluetoothDisconnect = viewModel::setPauseOnBluetoothDisconnect,
                             onToggleResumeOnReconnect = viewModel::setResumeOnReconnect,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1247,7 +1351,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onAcknowledgeAll = viewModel::acknowledgeAllNewSongs,
                             onToggleAutoScan = viewModel::setAutoScanNewSongs,
                             onPlayTrack = viewModel::playTrack,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1259,7 +1363,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             outputVolumeMap = outputVolumeMap,
                             onToggleRememberVolume = viewModel::setRememberVolumePerOutput,
                             onChangeRouteVolume = viewModel::setOutputVolumePreset,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1274,7 +1378,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onTogglePreview = viewModel::toggleRingtonePreview,
                             onStopPreview = viewModel::stopRingtonePreview,
                             onSaveTrimmed = viewModel::trimSongAndSaveNewFile,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1286,7 +1390,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             filteredCount = filteredLibraryTracks.size,
                             onSelectSort = viewModel::setSortOption,
                             onSelectGenreFilter = viewModel::setGenreFilter,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1294,7 +1398,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         HeadsetButtonsScreen(
                             headsetMultiTapEnabled = settings.headsetMultiTapEnabled,
                             onToggleHeadsetMultiTap = viewModel::setHeadsetMultiTapEnabled,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1304,7 +1408,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             hasProximitySensor = viewModel.hasProximitySensor,
                             proximityNear = proximityNear,
                             onTogglePocketMode = viewModel::setPocketModeEnabled,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1312,7 +1416,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                         ElBajoScreen(
                             playbackState = playbackState,
                             bassPunch = bassPunch,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                         )
                     }
 
@@ -1322,7 +1426,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             telemetry = liveTelemetry,
                             equalizerState = eqState,
                             playbackState = playbackState,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             onToggleMasterEq = viewModel::setEqualizerEnabled,
                             onSetLiveActive = viewModel::setLiveProcessorActive,
                             onSetTubeStripEnabled = viewModel::setLiveTubeStripEnabled,
@@ -1335,17 +1439,16 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
                             onPreviousClick = viewModel::previousTrack,
                             onPlayPauseClick = viewModel::togglePlayPause,
                             onNextClick = viewModel::nextTrack,
-                            onOpenPlayer = { navController.navigate(RetumberoRoute.Player) },
+                            onOpenPlayer = { safeNavigate(RetumberoRoute.Player) },
                         )
                     }
                 }
             }
         }
-        }
 
         // Global Dangerous Audio Level Warning Banner
         AnimatedVisibility(
-            visible = dangerousLevelAlert && settings.dangerousLevelWarning && startupPhase == StartupPhase.READY,
+            visible = dangerousLevelAlert && settings.dangerousLevelWarning && !isOnboardingDestination,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1377,67 +1480,15 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
             }
         }
 
-        // First-launch Tutorial Overlay over Home ("Luis Miguel", 4 steps)
-        if (startupPhase == StartupPhase.TUTORIAL_ON_HOME) {
+        // Optional Tutorial Overlay ("Luis Miguel", 4 steps)
+        if (showTutorialOverlay) {
             TutorialOverlay(
                 highlightRect = tutorialZoneBounds[tutorialStepIndex],
                 currentStepIndex = tutorialStepIndex,
                 onStepChange = { tutorialStepIndex = it },
                 onFinish = {
                     viewModel.markTutorialSeen()
-                    startupPhase = StartupPhase.SPLASH
-                },
-            )
-        }
-
-        // Pantallas del primer inicio: sin reproductor ni controles visibles
-        AnimatedVisibility(
-            visible = startupPhase == StartupPhase.SPLASH,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            SplashScreen(
-                onFinished = { splashTimerFinished = true },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = startupPhase == StartupPhase.TERMS,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            TermsConditionsScreen(
-                onAcceptAndContinue = {
-                    viewModel.acceptTermsAndContinue()
-                    startupPhase = if (initialSetupCompleted == true) {
-                        StartupPhase.READY
-                    } else {
-                        StartupPhase.INITIAL_SETUP
-                    }
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = startupPhase == StartupPhase.INITIAL_SETUP,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            InitialSetupScreen(
-                hasAudioPermission = hasAudioPermission,
-                initialBassEngineEnabled = bassEngineState.enabled,
-                initialSafeVolume90Enabled = settings.safeVolumeLimitPercent <= 90,
-                initialSpeakerProtectionEnabled = settings.speakerProtection,
-                initialAutoCoverArtEnabled = settings.autoCoverArtEnabled,
-                onRequestAudioPermission = ::launchAudioPermissionDialog,
-                onStartListening = { bassOn, safe90On, protectOn, autoCoversOn ->
-                    viewModel.completeInitialSetup(
-                        bassEngineEnabled = bassOn,
-                        safeVolume90Enabled = safe90On,
-                        speakerProtectionEnabled = protectOn,
-                        autoCoverArtEnabled = autoCoversOn,
-                    )
-                    startupPhase = StartupPhase.READY
+                    showTutorialOverlay = false
                 },
             )
         }
@@ -1453,7 +1504,7 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
 
         // Overlay de bloqueo accidental en Modo bolsillo durante reproducción
         AnimatedVisibility(
-            visible = isPocketLocked && playbackState.isPlaying && startupPhase == StartupPhase.READY,
+            visible = isPocketLocked && playbackState.isPlaying && !isOnboardingDestination,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -1468,11 +1519,15 @@ private fun RetumberoRoot(viewModel: MusicViewModel) {
         ToolsHubSheet(
             currentTrackId = playbackState.currentTrack?.id,
             onDismiss = { showToolsHubSheet = false },
-            onNavigate = { route -> navController.navigate(route) },
+            onNavigate = { route ->
+                showToolsHubSheet = false
+                safeNavigate(route)
+            },
             onReplayTutorial = {
+                showToolsHubSheet = false
                 tutorialStepIndex = 0
                 navigateTopLevel(RetumberoRoute.Home)
-                startupPhase = StartupPhase.TUTORIAL_ON_HOME
+                showTutorialOverlay = true
             },
         )
     }

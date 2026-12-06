@@ -653,12 +653,6 @@ fun PlayerScreen(
                 )
             }
         }
-
-        // Barra fija inferior con 5 pestañas: INICIO · MI MÚSICA · BUSCAR · DSP · AJUSTES
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.HOME,
-            onTabSelected = onNavigateTab,
-        )
     }
 
     if (showAddPlaylistDialog && track != null) {

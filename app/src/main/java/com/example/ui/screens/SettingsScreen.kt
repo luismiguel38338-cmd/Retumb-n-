@@ -299,11 +299,6 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
         }
-
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.SETTINGS,
-            onTabSelected = onNavigateTab,
-        )
     }
 
     if (showCrossfadeDialog) {

@@ -21,6 +21,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,11 +48,15 @@ import kotlinx.coroutines.delay
 @Composable
 fun SplashScreen(
     onFinished: () -> Unit,
+    readyToAdvance: Boolean = true,
     durationMs: Long = 1000L,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
     var visible by remember { mutableStateOf(false) }
+    var minDelayElapsed by rememberSaveable { mutableStateOf(false) }
+    var dispatched by rememberSaveable { mutableStateOf(false) }
+    val latestOnFinished by rememberUpdatedState(onFinished)
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
@@ -59,8 +65,17 @@ fun SplashScreen(
 
     LaunchedEffect(Unit) {
         visible = true
-        delay(durationMs)
-        onFinished()
+        if (!minDelayElapsed) {
+            delay(durationMs)
+            minDelayElapsed = true
+        }
+    }
+
+    LaunchedEffect(minDelayElapsed, readyToAdvance) {
+        if (minDelayElapsed && readyToAdvance && !dispatched) {
+            dispatched = true
+            latestOnFinished()
+        }
     }
 
     Box(

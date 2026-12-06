@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,12 +154,32 @@ fun LibraryScreen(
 ) {
     val colors = LocalRetumberoColors.current
 
-    var activeSection by remember(focusSearchOnStart) {
-        mutableStateOf<LibraryHubSection?>(if (focusSearchOnStart) LibraryHubSection.SONGS else null)
+    var activeSectionName by rememberSaveable {
+        mutableStateOf<String?>(if (focusSearchOnStart) LibraryHubSection.SONGS.name else null)
     }
-    var selectedAlbum by remember { mutableStateOf<Album?>(null) }
-    var selectedArtist by remember { mutableStateOf<Artist?>(null) }
-    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var selectedAlbumId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedAlbumTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedArtistName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val activeSection = remember(activeSectionName) {
+        LibraryHubSection.entries.firstOrNull { it.name == activeSectionName }
+    }
+    val selectedAlbum = remember(selectedAlbumId, selectedAlbumTitle, albums) {
+        selectedAlbumId?.let { id ->
+            albums.firstOrNull { it.id == id && (selectedAlbumTitle == null || it.title == selectedAlbumTitle) }
+        }
+    }
+    val selectedArtist = remember(selectedArtistName, artists) {
+        selectedArtistName?.let { name -> artists.firstOrNull { it.name == name } }
+    }
+
+    val hubScrollState = rememberScrollState()
+    val songsListState = rememberLazyListState()
+    val highResListState = rememberLazyListState()
+    val albumsListState = rememberLazyListState()
+    val artistsListState = rememberLazyListState()
+    val playlistsListState = rememberLazyListState()
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -165,10 +187,13 @@ fun LibraryScreen(
 
     BackHandler(enabled = activeSection != null) {
         when {
-            selectedAlbum != null -> selectedAlbum = null
-            selectedArtist != null -> selectedArtist = null
+            selectedAlbum != null -> {
+                selectedAlbumId = null
+                selectedAlbumTitle = null
+            }
+            selectedArtist != null -> selectedArtistName = null
             selectedPlaylistId != null -> selectedPlaylistId = null
-            else -> activeSection = null
+            else -> activeSectionName = null
         }
     }
 
@@ -268,7 +293,7 @@ fun LibraryScreen(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(hubScrollState)
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -292,35 +317,35 @@ fun LibraryScreen(
                         subtitle = "${playlists.size} listas",
                         icon = Icons.AutoMirrored.Rounded.List,
                         testTag = "hub_card_playlists",
-                        onClick = { activeSection = LibraryHubSection.PLAYLISTS },
+                        onClick = { activeSectionName = LibraryHubSection.PLAYLISTS.name },
                     )
                     LibraryHubCard(
                         title = "CANCIONES",
                         subtitle = "${allTracks.size} canciones",
                         icon = Icons.Rounded.MusicNote,
                         testTag = "hub_card_songs",
-                        onClick = { activeSection = LibraryHubSection.SONGS },
+                        onClick = { activeSectionName = LibraryHubSection.SONGS.name },
                     )
                     LibraryHubCard(
                         title = "ARTISTAS",
                         subtitle = "${artists.size} artistas",
                         icon = Icons.Rounded.Headset,
                         testTag = "hub_card_artists",
-                        onClick = { activeSection = LibraryHubSection.ARTISTS },
+                        onClick = { activeSectionName = LibraryHubSection.ARTISTS.name },
                     )
                     LibraryHubCard(
                         title = "ÁLBUMES",
                         subtitle = "${albums.size} álbumes",
                         icon = Icons.Rounded.Album,
                         testTag = "hub_card_albums",
-                        onClick = { activeSection = LibraryHubSection.ALBUMS },
+                        onClick = { activeSectionName = LibraryHubSection.ALBUMS.name },
                     )
                     LibraryHubCard(
                         title = "ALTA RESOLUCIÓN",
                         subtitle = "${highResTracks.size} canciones",
                         icon = Icons.Rounded.Hd,
                         testTag = "hub_card_hires",
-                        onClick = { activeSection = LibraryHubSection.HIGH_RES },
+                        onClick = { activeSectionName = LibraryHubSection.HIGH_RES.name },
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                 }
@@ -344,10 +369,13 @@ fun LibraryScreen(
                     IconButton(
                         onClick = {
                             when {
-                                selectedAlbum != null -> selectedAlbum = null
-                                selectedArtist != null -> selectedArtist = null
+                                selectedAlbum != null -> {
+                                    selectedAlbumId = null
+                                    selectedAlbumTitle = null
+                                }
+                                selectedArtist != null -> selectedArtistName = null
                                 selectedPlaylistId != null -> selectedPlaylistId = null
-                                else -> activeSection = null
+                                else -> activeSectionName = null
                             }
                         },
                         modifier = Modifier.testTag("library_sub_back"),
@@ -392,6 +420,7 @@ fun LibraryScreen(
                                 EmptyLibraryBox("No hay canciones locales disponibles en el teléfono.")
                             } else {
                                 LazyColumn(
+                                    state = songsListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -422,6 +451,7 @@ fun LibraryScreen(
                                 EmptyLibraryBox("No se encontraron pistas FLAC, WAV, ALAC o 24-bit en el teléfono.")
                             } else {
                                 LazyColumn(
+                                    state = highResListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -476,6 +506,7 @@ fun LibraryScreen(
                                 EmptyLibraryBox("No hay álbumes disponibles.")
                             } else {
                                 LazyColumn(
+                                    state = albumsListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -485,7 +516,10 @@ fun LibraryScreen(
                                             subtitle = "${album.artist} • ${album.trackCount} canciones",
                                             artUri = album.artUri,
                                             fallbackIcon = Icons.Rounded.Album,
-                                            onClick = { selectedAlbum = album },
+                                            onClick = {
+                                                selectedAlbumId = album.id
+                                                selectedAlbumTitle = album.title
+                                            },
                                         )
                                     }
                                 }
@@ -519,6 +553,7 @@ fun LibraryScreen(
                                 EmptyLibraryBox("No hay artistas disponibles.")
                             } else {
                                 LazyColumn(
+                                    state = artistsListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -528,7 +563,7 @@ fun LibraryScreen(
                                             subtitle = "${artist.trackCount} canciones • ${artist.albumCount} álbumes",
                                             artUri = artist.sampleArtUri,
                                             fallbackIcon = Icons.Rounded.Headset,
-                                            onClick = { selectedArtist = artist },
+                                            onClick = { selectedArtistName = artist.name },
                                         )
                                     }
                                 }
@@ -570,6 +605,7 @@ fun LibraryScreen(
                                 )
                             } else {
                                 LazyColumn(
+                                    state = playlistsListState,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -625,12 +661,6 @@ fun LibraryScreen(
                 }
             }
         }
-
-        // Barra inferior fija con 5 pestañas: INICIO · MI MÚSICA · BUSCAR · DSP · AJUSTES
-        RetumberoBottomBar(
-            currentTab = BottomNavTab.LIBRARY,
-            onTabSelected = onNavigateTab,
-        )
     }
 
     if (showCreatePlaylistDialog) {

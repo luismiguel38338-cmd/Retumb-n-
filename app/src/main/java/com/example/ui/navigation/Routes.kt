@@ -7,6 +7,12 @@ sealed interface RetumberoRoute {
     data object Splash : RetumberoRoute
 
     @Serializable
+    data object TermsConditions : RetumberoRoute
+
+    @Serializable
+    data object InitialSetup : RetumberoRoute
+
+    @Serializable
     data object Home : RetumberoRoute
 
     @Serializable

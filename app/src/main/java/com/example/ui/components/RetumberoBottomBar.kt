@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavDestination
+import androidx.navigation.NavDestination.Companion.hasRoute
 import com.example.ui.navigation.RetumberoRoute
 import com.example.ui.theme.LocalRetumberoColors
 
@@ -55,6 +57,21 @@ enum class BottomNavTab(
     SEARCH("BUSCAR", Icons.Rounded.Search, Icons.Outlined.Search, "nav_tab_search"),
     DSP("DSP", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq, "nav_tab_dsp"),
     SETTINGS("AJUSTES", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_tab_settings"),
+}
+
+fun bottomTabForDestination(destination: NavDestination?): BottomNavTab? {
+    if (destination == null) return null
+    return when {
+        destination.hasRoute<RetumberoRoute.Player>() ||
+            destination.hasRoute<RetumberoRoute.Home>() -> BottomNavTab.HOME
+        destination.hasRoute<RetumberoRoute.Library>() -> BottomNavTab.LIBRARY
+        destination.hasRoute<RetumberoRoute.Search>() -> BottomNavTab.SEARCH
+        destination.hasRoute<RetumberoRoute.BassEngine>() ||
+            destination.hasRoute<RetumberoRoute.Equalizer>() ||
+            destination.hasRoute<RetumberoRoute.Effects>() -> BottomNavTab.DSP
+        destination.hasRoute<RetumberoRoute.Settings>() -> BottomNavTab.SETTINGS
+        else -> null
+    }
 }
 
 @Composable
