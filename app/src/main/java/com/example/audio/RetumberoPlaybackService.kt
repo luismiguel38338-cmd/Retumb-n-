@@ -1,9 +1,11 @@
 package com.example.audio
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -63,6 +65,7 @@ class RetumberoPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var exoPlayer: ExoPlayer? = null
+    private var playbackWakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @Volatile private var headsetMultiTapEnabled = true
@@ -83,10 +86,13 @@ class RetumberoPlaybackService : MediaLibraryService() {
         val audioProcessor = app.container.audioProcessor
         val effectsManager = app.container.audioEffectsManager
 
+        val bufferMode = app.container.audioBufferModeFlow.value
+        val useFloat32 = app.container.preferFloat32Flow.value
+
         val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-            .setMinPcmBufferDurationUs(500_000)
-            .setMaxPcmBufferDurationUs(1_000_000)
-            .setPcmBufferMultiplicationFactor(4)
+            .setMinPcmBufferDurationUs(bufferMode.minAudioTrackUs)
+            .setMaxPcmBufferDurationUs(bufferMode.maxAudioTrackUs)
+            .setPcmBufferMultiplicationFactor(bufferMode.bufferMult)
             .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
@@ -98,15 +104,23 @@ class RetumberoPlaybackService : MediaLibraryService() {
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(audioProcessor))
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setEnableFloatOutput(false)
+                    .setEnableFloatOutput(useFloat32)
                     .setEnableAudioTrackPlaybackParams(enableAudioOutputPlaybackParams)
                     .build()
             }
         }
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .setBufferDurationsMs(bufferMode.minBufferMs, bufferMode.maxBufferMs, 1_500, 3_000)
             .build()
+
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        playbackWakeLock = powerManager?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "RetumbonRD::PlaybackWakeLock",
+        )?.apply {
+            setReferenceCounted(false)
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -127,7 +141,28 @@ class RetumberoPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) audioProcessor.clearSpectrum()
+                if (isPlaying) {
+                    runCatching {
+                        playbackWakeLock?.let { wl ->
+                            if (!wl.isHeld) wl.acquire(4 * 60 * 60 * 1000L)
+                        }
+                    }
+                } else {
+                    audioProcessor.clearSpectrum()
+                    runCatching {
+                        playbackWakeLock?.let { wl ->
+                            if (wl.isHeld) wl.release()
+                        }
+                    }
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    audioProcessor.setDuckingGain(0.28f)
+                } else {
+                    audioProcessor.setDuckingGain(1.0f)
+                }
             }
         })
 
@@ -155,6 +190,8 @@ class RetumberoPlaybackService : MediaLibraryService() {
         serviceScope.launch {
             app.container.preferencesRepository.settingsFlow.collect { settings ->
                 headsetMultiTapEnabled = settings.headsetMultiTapEnabled
+                app.container.preferFloat32Flow.value = settings.preferFloat32Pcm
+                app.container.audioBufferModeFlow.value = settings.audioBufferMode
             }
         }
         serviceScope.launch {
@@ -164,6 +201,8 @@ class RetumberoPlaybackService : MediaLibraryService() {
             val fx = prefs.soundEffectsFlow.first()
             val settings = prefs.settingsFlow.first()
             val live = prefs.liveProcessorStateFlow.first()
+            app.container.preferFloat32Flow.value = settings.preferFloat32Pcm
+            app.container.audioBufferModeFlow.value = settings.audioBufferMode
             effectsManager.applyStates(eq, fx, settings, bass)
             audioProcessor.updateLiveProcessor(live)
         }
@@ -403,6 +442,12 @@ class RetumberoPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        runCatching {
+            playbackWakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+            playbackWakeLock = null
+        }
         val app = application as? RetumberoApp
         app?.container?.audioEffectsManager?.releaseEffects()
         mediaLibrarySession?.run {

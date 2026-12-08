@@ -1,8 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,23 +33,37 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,16 +73,21 @@ import com.example.audio.PlaybackUiState
 import com.example.model.EQ_PRO_BAND_LABELS
 import com.example.model.EqPreset
 import com.example.model.EqualizerState
-import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DspCompactMiniPlayer
 import com.example.ui.components.DspRackSwitcher
 import com.example.ui.components.DspRackTab
-import com.example.ui.components.RetumberoBottomBar
+import com.example.ui.components.EqCurveCanvas
+import com.example.ui.components.RetumberoSwitch
 import com.example.ui.components.VerticalEqSlider
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.navigation.RetumberoRoute
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.LocalRetumberoMotion
+import com.example.ui.theme.ObsidianCardGradient
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 /**
  * Pantalla 5 (PDF pág. 7): EQ 31 BANDAS.
@@ -91,15 +116,53 @@ fun EqualizerScreen(
     onOpenAutoGenreEq: () -> Unit,
     onOpenRtaAnalyzer: () -> Unit,
     onSelectDspRoute: (RetumberoRoute) -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    onShareDspViaIntent: (Context, String, Boolean, (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onExportDspToUri: (Context, Uri, String, (Boolean) -> Unit) -> Unit = { _, _, _, _ -> },
+    onImportDspFromUri: (Context, Uri, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val motion = LocalRetumberoMotion.current
+    val haptics = LocalRetumberoHaptics.current
+    val context = LocalContext.current
+
+    var showShareDspDialog by remember { mutableStateOf(false) }
+    var dspProfileName by remember(eqState.preset) {
+        mutableStateOf("Mi ajuste ${eqState.preset.label}")
+    }
+    var shareStatusMsg by remember { mutableStateOf<String?>(null) }
+
+    val saveDspDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri ->
+            if (uri != null) {
+                onExportDspToUri(context, uri, dspProfileName) { ok ->
+                    shareStatusMsg = if (ok) "Ajuste DSP guardado correctamente." else "No se pudo guardar el ajuste."
+                }
+            }
+        },
+    )
+
+    val importDspDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                onImportDspFromUri(context, uri) { ok, importedName ->
+                    shareStatusMsg = if (ok) {
+                        "Ajuste «${importedName ?: "DSP"}» cargado y activado."
+                    } else {
+                        "Archivo DSP inválido o incompatible."
+                    }
+                }
+            }
+        },
+    )
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -112,7 +175,7 @@ fun EqualizerScreen(
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Encabezado estilo captura: «Ecualizador 31 Bandas» + interruptor maestro + engranaje
+            // Encabezado estilo captura: «Ecualizador 31 Bandas» + interruptor maestro + compartir DSP + engranaje
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -123,36 +186,55 @@ fun EqualizerScreen(
                     color = Color.White,
                     fontFamily = SpaceGroteskFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 21.sp,
+                    fontSize = 20.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val statusTint by animateColorAsState(
+                        targetValue = if (eqState.enabled) colors.accentBright else colors.textMuted,
+                        animationSpec = tween(durationMillis = motion.duration(180)),
+                        label = "eq_status_tint",
+                    )
                     Text(
                         text = if (eqState.enabled) "ON" else "OFF",
-                        color = if (eqState.enabled) colors.accentBright else colors.textMuted,
+                        color = statusTint,
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
-                        modifier = Modifier.padding(end = 4.dp),
+                        modifier = Modifier.padding(end = 6.dp),
                     )
-                    Switch(
+                    RetumberoSwitch(
                         checked = eqState.enabled,
                         onCheckedChange = { onToggleEnabled() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = colors.accent,
-                            uncheckedThumbColor = colors.textSecondary,
-                            uncheckedTrackColor = Color(0xFF1F1F26),
-                        ),
                         modifier = Modifier.testTag("eq_master_switch"),
                     )
                     IconButton(
-                        onClick = onOpenSettings,
+                        onClick = {
+                            haptics.tap()
+                            shareStatusMsg = null
+                            showShareDspDialog = true
+                        },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
+                            .testTag("eq_share_dsp_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Compartir mis ajustes DSP",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.tap()
+                            onOpenSettings()
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
                             .testTag("eq_settings_button"),
                     ) {
                         Icon(
@@ -172,7 +254,7 @@ fun EqualizerScreen(
                 onSelectRoute = onSelectDspRoute,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Fila de presets exactos: Plano, Bajo, Musicólogo, Bachata, Dembow, Personalizado
             LazyRow(
@@ -185,22 +267,27 @@ fun EqualizerScreen(
                     val pillShape = RoundedCornerShape(12.dp)
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 40.dp)
+                            .shadow(if (selected) 6.dp else 1.dp, pillShape)
                             .clip(pillShape)
                             .background(
                                 if (selected) {
                                     Brush.horizontalGradient(listOf(colors.accentBright, colors.accent))
                                 } else {
-                                    Brush.horizontalGradient(listOf(Color(0xFF121216), Color(0xFF121216)))
+                                    ObsidianCardGradient
                                 }
                             )
                             .border(
                                 width = 1.dp,
-                                color = if (selected) colors.accentBright else Color(0xFF282832),
+                                color = if (selected) colors.accentBright else colors.border,
                                 shape = pillShape,
                             )
+                            .retumberoInteractive(
+                                cornerRadius = 12.dp,
+                                pressedScale = 0.96f,
+                                onClick = { onSelectPreset(preset) },
+                            )
                             .testTag("eq_preset_${preset.name}")
-                            .clickable { onSelectPreset(preset) }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -244,7 +331,16 @@ fun EqualizerScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Curva EQ continua en tiempo real (60 fps) sobre las 31 bandas ISO
+            EqCurveCanvas(
+                bandGainsDb = eqState.proBandGainsDb,
+                enabled = eqState.enabled,
+                modifier = Modifier.height(64.dp),
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Rejilla ÚNICA con desplazamiento horizontal de las 31 bandas ISO (+8 / 0 / -8 dB)
             val gridShape = RoundedCornerShape(16.dp)
@@ -252,10 +348,11 @@ fun EqualizerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .shadow(4.dp, gridShape)
                     .clip(gridShape)
-                    .background(Color(0xFF0A0A0D))
-                    .border(1.dp, Color(0xFF22222A), gridShape)
-                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                    .background(ObsidianCardGradient)
+                    .border(1.dp, if (eqState.enabled) colors.crimsonBorder else colors.border, gridShape)
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Escala fija izquierda: +8 dB · 0 dB · -8 dB
@@ -371,7 +468,110 @@ fun EqualizerScreen(
             onToggleFavorite = onToggleFavorite,
             onBarClick = onOpenPlayer,
             showPreviousAndLabel = true,
+            artModifier = artModifier,
             modifier = Modifier.widthIn(max = 620.dp),
+        )
+    }
+
+    if (showShareDspDialog) {
+        AlertDialog(
+            onDismissRequest = { showShareDspDialog = false },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text(
+                    text = "Compartir mis ajustes DSP",
+                    color = colors.textPrimary,
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Incluye tu ecualizador, Motor de Bajo, Reverb, Expansor Estéreo y Procesador en Vivo en un archivo .json.",
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                    OutlinedTextField(
+                        value = dspProfileName,
+                        onValueChange = { dspProfileName = it },
+                        singleLine = true,
+                        label = { Text("Nombre del ajuste", fontSize = 12.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentBright,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            focusedLabelColor = colors.accentBright,
+                            unfocusedLabelColor = colors.textSecondary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            onShareDspViaIntent(context, dspProfileName, true) { _, msg ->
+                                shareStatusMsg = msg
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("eq_share_whatsapp_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("COMPARTIR POR WHATSAPP", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onShareDspViaIntent(context, dspProfileName, false) { _, msg ->
+                                shareStatusMsg = msg
+                            }
+                        },
+                        border = BorderStroke(1.dp, colors.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("eq_share_json_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Share, null, tint = colors.accentBright, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Compartir archivo .json", color = colors.accentBright, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val slug = dspProfileName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").ifBlank { "perfil_dsp" }
+                                saveDspDocLauncher.launch("retumbon_dsp_$slug.json")
+                            },
+                            border = BorderStroke(1.dp, colors.border),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.SaveAlt, null, tint = colors.textPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Guardar", color = colors.textPrimary, fontSize = 11.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                importDspDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            border = BorderStroke(1.dp, colors.border),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).testTag("eq_import_json_btn"),
+                        ) {
+                            Icon(Icons.Rounded.FileOpen, null, tint = colors.textPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Importar", color = colors.textPrimary, fontSize = 11.5.sp)
+                        }
+                    }
+                    shareStatusMsg?.let { msg ->
+                        Text(msg, color = colors.accentBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showShareDspDialog = false }) {
+                    Text("Cerrar", color = colors.textSecondary)
+                }
+            },
         )
     }
 }
@@ -385,15 +585,20 @@ private fun EqQuickActionChip(
     testTag: String,
 ) {
     val colors = LocalRetumberoColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
+            .heightIn(min = 42.dp)
             .clip(shape)
-            .background(Color(0xFF121216))
-            .border(1.dp, Color(0xFF24242C), shape)
+            .background(ObsidianCardGradient)
+            .border(1.dp, colors.border, shape)
+            .retumberoInteractive(
+                cornerRadius = 12.dp,
+                pressedScale = 0.96f,
+                onClick = onClick,
+            )
             .testTag(testTag)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {

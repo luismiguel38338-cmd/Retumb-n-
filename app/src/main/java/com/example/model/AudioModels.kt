@@ -110,6 +110,78 @@ enum class EqPreset(
             3.5f, 4f, 4.5f, 5f, 5f, 5f, 4.5f, 4f, 3.5f, 2.5f, 1.5f,
         ),
     ),
+    MERENGUE(
+        label = "Merengue",
+        gainsDb = listOf(4.5f, 5.5f, 4f, 1f, -0.5f, 1.5f, 3.5f, 5f, 5f, 3.5f),
+        proGains31Db = listOf(
+            3.5f, 4f, 4.5f, 5f, 5.5f, 5.5f, 5f, 4f, 3f, 2f,
+            1f, 0.5f, 0f, -0.5f, -0.5f, 0f, 1f, 1.5f, 2.5f, 3f,
+            3.5f, 4f, 4.5f, 5f, 5.5f, 5.5f, 5f, 4.5f, 3.5f, 2.5f, 1.5f,
+        ),
+    ),
+    SALSA(
+        label = "Salsa",
+        gainsDb = listOf(3.5f, 4.5f, 4f, 2.5f, 1f, 2f, 3.5f, 4.5f, 4f, 2.5f),
+        proGains31Db = listOf(
+            2.5f, 3f, 3.5f, 4f, 4.5f, 4.5f, 4f, 3.5f, 3f, 2.5f,
+            2f, 1.5f, 1f, 1f, 1.5f, 1.5f, 2f, 2.5f, 3f, 3.5f,
+            4f, 4.5f, 4.5f, 4.5f, 4f, 4f, 3.5f, 3f, 2.5f, 2f, 1.5f,
+        ),
+    ),
+    PERICO_RIPIAO(
+        label = "Perico Ripiao",
+        gainsDb = listOf(5f, 5.5f, 3.5f, 0.5f, 1.5f, 3.5f, 4.5f, 4f, 5f, 3.5f),
+        proGains31Db = listOf(
+            4f, 4.5f, 5f, 5.5f, 5.5f, 5f, 4.5f, 3.5f, 2.5f, 1.5f,
+            0.5f, 0.5f, 1f, 1.5f, 2f, 2.5f, 3.5f, 4f, 4.5f, 4.5f,
+            4.5f, 4f, 4f, 4f, 4.5f, 5f, 5f, 4.5f, 3.5f, 2.5f, 1.5f,
+        ),
+    ),
+    REGUETON(
+        label = "Reguetón",
+        gainsDb = listOf(7f, 7.5f, 5f, 1f, -1.5f, 0.5f, 2.5f, 4f, 4.5f, 3f),
+        proGains31Db = listOf(
+            6.5f, 7f, 7.5f, 7.5f, 7f, 6.5f, 5.5f, 4.5f, 3f, 2f,
+            0.5f, -0.5f, -1.5f, -1.5f, -1f, -0.5f, 0.5f, 1f, 2f, 2.5f,
+            3f, 3.5f, 4f, 4.5f, 4.5f, 4.5f, 4f, 3.5f, 3f, 2f, 1.5f,
+        ),
+    ),
+    BALADA(
+        label = "Balada",
+        gainsDb = listOf(2f, 3f, 2.5f, 1.5f, 2.5f, 3.5f, 3.5f, 2.5f, 2f, 1.5f),
+        proGains31Db = listOf(
+            1.5f, 2f, 2.5f, 3f, 3f, 2.5f, 2.5f, 2f, 1.5f, 1.5f,
+            1.5f, 2f, 2.5f, 2.5f, 3f, 3.5f, 3.5f, 4f, 3.5f, 3.5f,
+            3f, 2.5f, 2.5f, 2f, 2f, 2f, 2f, 1.5f, 1.5f, 1f, 0.5f,
+        ),
+    ),
+    ROCK(
+        label = "Rock",
+        gainsDb = listOf(4.5f, 4f, 2.5f, 0.5f, -1f, 0.5f, 3f, 4.5f, 4f, 3f),
+        proGains31Db = listOf(
+            3.5f, 4f, 4.5f, 4.5f, 4f, 3.5f, 3f, 2f, 1.5f, 0.5f,
+            0f, -0.5f, -1f, -1f, -0.5f, 0f, 0.5f, 1.5f, 2.5f, 3.5f,
+            4f, 4.5f, 4.5f, 4.5f, 4f, 4f, 3.5f, 3.5f, 3f, 2.5f, 1.5f,
+        ),
+    ),
+    JAZZ(
+        label = "Jazz",
+        gainsDb = listOf(3f, 3.5f, 2.5f, 1.5f, 1f, 2f, 2.5f, 2f, 3f, 2.5f),
+        proGains31Db = listOf(
+            2f, 2.5f, 3f, 3.5f, 3.5f, 3f, 2.5f, 2f, 1.5f, 1.5f,
+            1f, 1f, 1.5f, 1.5f, 2f, 2f, 2f, 2.5f, 2.5f, 2.5f,
+            2.5f, 2f, 2f, 2.5f, 2.5f, 3f, 3f, 2.5f, 2.5f, 2f, 1.5f,
+        ),
+    ),
+    CLASICA(
+        label = "Clásica",
+        gainsDb = listOf(2.5f, 2f, 1f, 0.5f, 0f, 0.5f, 1.5f, 2.5f, 3.5f, 3f),
+        proGains31Db = listOf(
+            2f, 2.5f, 2.5f, 2f, 2f, 1.5f, 1f, 0.5f, 0.5f, 0f,
+            0f, 0f, 0f, 0.5f, 0.5f, 0.5f, 1f, 1f, 1.5f, 1.5f,
+            2f, 2f, 2.5f, 2.5f, 3f, 3f, 3.5f, 3.5f, 3f, 2.5f, 2f,
+        ),
+    ),
     CUSTOM(
         label = "Personalizado",
         gainsDb = listOf(4f, 3f, 1.5f, 0f, -0.5f, -1f, 1f, 2.5f, 2f, 1.5f),
@@ -145,7 +217,7 @@ data class EqualizerState(
  */
 @Serializable
 data class BassEngineState(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val intensityPercent: Int = 100,
     val sweepHz: Float = 45f,
     val widthPercent: Int = 50,
@@ -188,11 +260,50 @@ enum class SortOption(val label: String) {
 
 enum class SleepTimerOption(val label: String, val minutes: Int) {
     OFF("Nunca", 0),
-    MIN_10("10 minutos", 10),
-    MIN_20("20 minutos", 20),
+    MIN_15("15 minutos", 15),
     MIN_30("30 minutos", 30),
     MIN_45("45 minutos", 45),
     MIN_60("60 minutos", 60),
+    MIN_90("90 minutos", 90),
+}
+
+@Serializable
+enum class AudioBufferMode(
+    val label: String,
+    val description: String,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val minAudioTrackUs: Int,
+    val maxAudioTrackUs: Int,
+    val bufferMult: Int,
+) {
+    LOW_LATENCY(
+        label = "Baja latencia",
+        description = "Respuesta inmediata al mover EQ y perillas (búfer compacto)",
+        minBufferMs = 12_000,
+        maxBufferMs = 36_000,
+        minAudioTrackUs = 320_000,
+        maxAudioTrackUs = 640_000,
+        bufferMult = 3,
+    ),
+    STANDARD(
+        label = "Estándar",
+        description = "Balance óptimo entre latencia fluida y estabilidad sin cortes",
+        minBufferMs = 20_000,
+        maxBufferMs = 50_000,
+        minAudioTrackUs = 500_000,
+        maxAudioTrackUs = 1_000_000,
+        bufferMult = 4,
+    ),
+    HIGH_STABILITY(
+        label = "Estabilidad alta",
+        description = "Máxima reserva anti-cortes para Bluetooth o Bluetooth del carro",
+        minBufferMs = 30_000,
+        maxBufferMs = 75_000,
+        minAudioTrackUs = 750_000,
+        maxAudioTrackUs = 1_500_000,
+        bufferMult = 6,
+    ),
 }
 
 enum class RepeatModeState {
@@ -245,6 +356,15 @@ data class AppSettings(
     val headsetMultiTapEnabled: Boolean = true,
     val pocketModeEnabled: Boolean = false,
     val autoCoverArtEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    // Prompt 6 — Sistema de sonido profesional + apariencia + opciones de desarrollador
+    val minimalistStyle: Boolean = false,
+    val customBackgroundPath: String? = null,
+    val customBackgroundOpacity: Float = 0.30f,
+    val preferFloat32Pcm: Boolean = true,
+    val audioBufferMode: AudioBufferMode = AudioBufferMode.STANDARD,
+    val showDevAudioHud: Boolean = false,
+    val playPauseFadeEnabled: Boolean = true,
 )
 
 /** Calcula 5 macros del Mini Ecualizador a partir de 10 bandas. */

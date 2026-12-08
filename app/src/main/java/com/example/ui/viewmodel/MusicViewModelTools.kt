@@ -194,6 +194,140 @@ fun MusicViewModel.restoreBackupFromUri(context: Context, uri: Uri, onResult: (B
     }
 }
 
+// --- Compartir e Importar Ajustes DSP (.json / WhatsApp / Compartir) ---
+
+fun MusicViewModel.exportDspPresetToUri(
+    context: Context,
+    uri: Uri,
+    profileName: String,
+    onResult: (Boolean) -> Unit,
+) {
+    viewModelScope.launch {
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val jsonStr = container.preferencesRepository.createDspShareJson(profileName)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(jsonStr.toByteArray(Charsets.UTF_8))
+                } ?: return@runCatching false
+                true
+            }.getOrDefault(false)
+        }
+        onResult(ok)
+    }
+}
+
+fun MusicViewModel.shareDspPresetViaIntent(
+    context: Context,
+    profileName: String,
+    preferWhatsApp: Boolean = false,
+    onResult: (Boolean, String) -> Unit = { _, _ -> },
+) {
+    viewModelScope.launch {
+        val cleanName = profileName.trim().ifBlank { "Mi_Ajuste_Retumbon_RD" }
+        val fileSlug = cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "perfil_dsp" }
+        val shareFile = withContext(Dispatchers.IO) {
+            runCatching {
+                val jsonStr = container.preferencesRepository.createDspShareJson(cleanName)
+                val dir = File(context.cacheDir, "dsp_share").apply { mkdirs() }
+                val outFile = File(dir, "retumbon_dsp_$fileSlug.json")
+                outFile.writeText(jsonStr, Charsets.UTF_8)
+                outFile
+            }.getOrNull()
+        }
+        if (shareFile == null) {
+            onResult(false, "No se pudo preparar el archivo DSP.")
+            return@launch
+        }
+        val uri = runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                shareFile,
+            )
+        }.getOrNull()
+        if (uri == null) {
+            onResult(false, "Error al generar enlace de archivo.")
+            return@launch
+        }
+
+        val eq = equalizerState.value
+        val bass = bassEngineState.value
+        val summaryText = buildString {
+            appendLine("🎛️ Ajuste DSP · RETUMBÓN RD ($cleanName)")
+            appendLine("• Ecualizador: ${eq.preset.label} (${if (eq.isProMode) "31 bandas" else "10 bandas"})")
+            appendLine("• Motor de Bajo: ${if (bass.enabled) "${bass.intensityPercent}% · Corte ${bass.sweepHz.toInt()} Hz · Ancho ${bass.widthPercent}%" else "Apagado"}")
+            append("Abre este archivo .json en RETUMBÓN RD para aplicar el sonido.")
+        }
+
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "Ajuste DSP RETUMBÓN RD - $cleanName")
+            putExtra(android.content.Intent.EXTRA_TEXT, summaryText)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (preferWhatsApp) {
+                setPackage("com.whatsapp")
+            }
+        }
+        val started = runCatching {
+            if (preferWhatsApp) {
+                context.startActivity(intent)
+            } else {
+                context.startActivity(
+                    android.content.Intent.createChooser(intent, "Compartir ajuste DSP")
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            true
+        }.getOrElse {
+            if (preferWhatsApp) {
+                // Fallback al selector general si WhatsApp no está instalado
+                runCatching {
+                    intent.setPackage(null)
+                    context.startActivity(
+                        android.content.Intent.createChooser(intent, "Compartir ajuste DSP")
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
+        onResult(
+            started,
+            if (started) "Listo para compartir «$cleanName»." else "No se encontró una app para compartir.",
+        )
+    }
+}
+
+fun MusicViewModel.importDspPresetFromUri(
+    context: Context,
+    uri: Uri,
+    onResult: (Boolean, String?) -> Unit,
+) {
+    viewModelScope.launch {
+        val raw = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+        }
+        val imported = if (!raw.isNullOrBlank()) {
+            container.preferencesRepository.importDspShareJson(raw)
+        } else null
+        if (imported != null) {
+            updateBassEngineState(imported.bassEngine)
+            updateEqualizer(imported.equalizer, fromUserAdjustment = false)
+            updateEffects(imported.effects)
+            updateLiveProcessorState(imported.liveProcessor)
+            flashStereoMessage("DSP IMPORTADO: ${imported.profileName.uppercase()}")
+            onResult(true, imported.profileName)
+        } else {
+            onResult(false, null)
+        }
+    }
+}
+
 // --- Music Alarm ---
 
 fun MusicViewModel.canScheduleExactAlarms(): Boolean =

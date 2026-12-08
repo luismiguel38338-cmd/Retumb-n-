@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,9 +37,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -44,10 +50,12 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,17 +79,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.audio.PlaybackUiState
 import com.example.model.EqualizerState
+import com.example.model.PlaybackResumeSnapshot
 import com.example.model.SoundEffectsState
 import com.example.model.StereoSourceMode
 import com.example.model.Track
@@ -91,6 +103,7 @@ import com.example.ui.components.formatSleepRemaining
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 @Composable
 fun HomeScreen(
@@ -128,10 +141,17 @@ fun HomeScreen(
     onOpenLiveProcessor: () -> Unit = {},
     onOpenToolsHub: () -> Unit,
     onRescanClick: () -> Unit,
+    favoriteIds: Set<Long> = emptySet(),
+    resumeSnapshot: PlaybackResumeSnapshot? = null,
+    onResumeLastPlayback: () -> Unit = {},
+    onToggleFavorite: (Long) -> Unit = {},
+    onPlayAllShuffled: (List<Track>) -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
     onTutorialZoneBounds: (Int, Rect) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    var showCarStereo by rememberSaveable { mutableStateOf(false) }
 
     val audioFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -149,18 +169,15 @@ fun HomeScreen(
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
 
+    val resumableTrack = remember(resumeSnapshot, tracks) {
+        val snapId = resumeSnapshot?.currentTrackId ?: return@remember null
+        tracks.firstOrNull { it.id == snapId }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF171313),
-                        colors.background,
-                        colors.background,
-                    )
-                )
-            )
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -170,13 +187,13 @@ fun HomeScreen(
                 .fillMaxSize(),
         ) {
             // Top Brand Header
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.align(Alignment.CenterStart),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
@@ -216,7 +233,7 @@ fun HomeScreen(
                 }
 
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -224,27 +241,28 @@ fun HomeScreen(
                         color = colors.accent,
                         fontFamily = SpaceGroteskFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 23.sp,
-                        letterSpacing = 1.2.sp,
+                        fontSize = 21.sp,
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = stringResource(R.string.subtitle_phone_music),
                         color = colors.textSecondary,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onOpenCarMode,
-                        modifier = Modifier.testTag("home_car_mode_button"),
+                        onClick = onOpenLibrary,
+                        modifier = Modifier.testTag("home_library_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DirectionsCar,
-                            contentDescription = "Modo Carro",
+                            imageVector = Icons.Rounded.LibraryMusic,
+                            contentDescription = "Biblioteca",
                             tint = colors.accentBright,
                         )
                     }
@@ -261,147 +279,308 @@ fun HomeScreen(
                 }
             }
 
-            // Car Stereo Control Panel (Tutorial Step 2 highlight zone)
-            CarStereoPanel(
-                currentTrack = playbackState.currentTrack,
-                positionMs = playbackState.positionMs,
-                volumeFraction = playbackState.volumeFraction,
-                bassBoostActive = effectsState.bassBoostEnabled || effectsState.retumbeMode,
-                eqEnabled = equalizerState.enabled,
-                proModeActive = equalizerState.isProMode,
-                retumbeActive = effectsState.retumbeMode,
-                activePreset = equalizerState.preset,
-                sourceMode = sourceMode,
-                statusFlash = stereoFlash,
-                onVolumeChange = onVolumeChange,
-                onBassClick = onBassClick,
-                onEqClick = onEqClick,
-                onUsbClick = { audioFilePicker.launch(arrayOf("audio/*")) },
-                onSrcClick = onSrcClick,
-                onBandClick = onBandClick,
-                onModeClick = onModeClick,
-                onPreviousClick = onPreviousClick,
-                onNextClick = onNextClick,
-                onDisplayClick = {
-                    if (playbackState.currentTrack != null) onOpenPlayer()
-                },
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .onGloballyPositioned { coords ->
-                        onTutorialZoneBounds(1, coords.boundsInRoot())
-                    },
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Progress Bar + Time Labels
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+            // Seguir donde ibas banner (solo si hay canciones y estado previo)
+            if (resumableTrack != null &&
+                (playbackState.currentTrack == null ||
+                    (playbackState.currentTrack.id != resumableTrack.id && !playbackState.isPlaying))
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatDurationMs(
-                            if (isDraggingSeek) (dragSeekFraction * durationMs).toLong()
-                            else playbackState.positionMs
-                        ),
-                        color = colors.textSecondary,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        text = formatDurationMs(playbackState.durationMs),
-                        color = colors.textSecondary,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                    )
-                }
-
-                Slider(
-                    value = currentFraction,
-                    onValueChange = { frac ->
-                        isDraggingSeek = true
-                        dragSeekFraction = frac
-                    },
-                    onValueChangeFinished = {
-                        isDraggingSeek = false
-                        onSeekTo((dragSeekFraction * durationMs).toLong())
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.accentBright,
-                        activeTrackColor = colors.accent,
-                        inactiveTrackColor = Color(0xFF2B2B33),
-                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp)
-                        .testTag("home_seek_slider"),
-                )
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onResumeLastPlayback)
+                        .testTag("home_resume_card")
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AlbumArtImage(
+                        artUri = resumableTrack.albumArtUri,
+                        contentDescription = "Portada de ${resumableTrack.title}",
+                        cornerRadius = 8.dp,
+                        iconSize = 18.dp,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "SEGUIR DONDE IBAS",
+                            color = colors.accentBright,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp,
+                        )
+                        Text(
+                            text = "${resumableTrack.title} · ${formatDurationMs(resumeSnapshot?.positionMs ?: 0L)}",
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.accent)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "Reanudar",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
             }
 
-            // Main Transport Buttons (Previous, Play/Pause, Next)
-            Row(
+            // Sección principal: CANCIONES EN TU TELÉFONO de inmediato (Tutorial Zone 0)
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+                    .onGloballyPositioned { coords ->
+                        onTutorialZoneBounds(0, coords.boundsInRoot())
+                    },
             ) {
-                IconButton(
-                    onClick = onPreviousClick,
+                Row(
                     modifier = Modifier
-                        .size(52.dp)
-                        .testTag("home_btn_previous"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Anterior",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(24.dp))
-
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(colors.accentBright, colors.accent, colors.accentDeep)
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.songs_on_phone),
+                            color = colors.textPrimary,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        .testTag("home_btn_play_pause")
-                        .clickable(onClick = onPlayPauseClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp),
-                    )
+                        if (tracks.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.accent.copy(alpha = 0.16f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "${tracks.size}",
+                                    color = colors.accentBright,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (tracks.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.accent)
+                                    .testTag("home_shuffle_all_button")
+                                    .clickable { onPlayAllShuffled(tracks) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = "Reproducir aleatorio",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Mezclar",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = onRescanClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("home_rescan_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Actualizar canciones",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(24.dp))
+                if (tracks.isEmpty()) {
+                    // Sin canciones -> no mostrar canciones ni tarjetas de relleno
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = colors.accent.copy(alpha = 0.7f),
+                                modifier = Modifier.size(48.dp),
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = when {
+                                    !hasAudioPermission -> "Necesitamos acceso al audio del teléfono para cargar tu música."
+                                    isScanning -> "Buscando música en tu teléfono…"
+                                    else -> "No hay canciones guardadas en tu teléfono."
+                                },
+                                color = colors.textSecondary,
+                                fontSize = 14.5.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            if (!hasAudioPermission) {
+                                Button(
+                                    onClick = onRequestAudioPermission,
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    modifier = Modifier.testTag("home_request_permission_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.LockOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Permitir audio del teléfono", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(onClick = onRescanClick) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Actualizar", color = colors.textPrimary)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { audioFilePicker.launch(arrayOf("audio/*")) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Abrir audio", color = colors.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_tracks_list"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        items(tracks, key = { it.id }) { track ->
+                            val isCurrent = playbackState.currentTrack?.id == track.id
+                            HomeTrackRow(
+                                track = track,
+                                isCurrent = isCurrent,
+                                isPlaying = isCurrent && playbackState.isPlaying,
+                                isFavorite = track.id in favoriteIds,
+                                onToggleFavorite = { onToggleFavorite(track.id) },
+                                onClick = { onTrackClick(track) },
+                            )
+                            HorizontalDivider(
+                                thickness = 0.6.dp,
+                                color = colors.border.copy(alpha = 0.45f),
+                            )
+                        }
+                    }
+                }
+            }
 
-                IconButton(
-                    onClick = onNextClick,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .testTag("home_btn_next"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Siguiente",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(34.dp),
+            // Panel Car Stereo desplegable bajo demanda (colapsado al iniciar para priorizar canciones)
+            AnimatedVisibility(
+                visible = showCarStereo,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                Column(modifier = Modifier.padding(top = 6.dp)) {
+                    CarStereoPanel(
+                        currentTrack = playbackState.currentTrack,
+                        positionMs = playbackState.positionMs,
+                        volumeFraction = playbackState.volumeFraction,
+                        bassBoostActive = effectsState.bassBoostEnabled || effectsState.retumbeMode,
+                        eqEnabled = equalizerState.enabled,
+                        proModeActive = equalizerState.isProMode,
+                        retumbeActive = effectsState.retumbeMode,
+                        activePreset = equalizerState.preset,
+                        sourceMode = sourceMode,
+                        statusFlash = stereoFlash,
+                        onVolumeChange = onVolumeChange,
+                        onBassClick = onBassClick,
+                        onEqClick = onEqClick,
+                        onUsbClick = { audioFilePicker.launch(arrayOf("audio/*")) },
+                        onSrcClick = onSrcClick,
+                        onBandClick = onBandClick,
+                        onModeClick = onModeClick,
+                        onPreviousClick = onPreviousClick,
+                        onNextClick = onNextClick,
+                        onDisplayClick = {
+                            if (playbackState.currentTrack != null) onOpenPlayer()
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     )
+                    if (playbackState.currentTrack != null) {
+                        Slider(
+                            value = currentFraction,
+                            onValueChange = { frac ->
+                                isDraggingSeek = true
+                                dragSeekFraction = frac
+                            },
+                            onValueChangeFinished = {
+                                isDraggingSeek = false
+                                onSeekTo((dragSeekFraction * durationMs).toLong())
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accentBright,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = Color(0xFF2B2B33),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(26.dp)
+                                .testTag("home_seek_slider"),
+                        )
+                    }
                 }
             }
 
@@ -414,23 +593,39 @@ fun HomeScreen(
                     .onGloballyPositioned { coords ->
                         onTutorialZoneBounds(2, coords.boundsInRoot())
                         onTutorialZoneBounds(3, coords.boundsInRoot())
+                        if (playbackState.currentTrack == null) {
+                            onTutorialZoneBounds(1, coords.boundsInRoot())
+                        }
                     }
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HomeQuickToolChip(
-                    icon = Icons.Rounded.Apps,
-                    label = "Herramientas (22)",
-                    onClick = onOpenToolsHub,
+                    icon = Icons.Rounded.LibraryMusic,
+                    label = "Biblioteca",
+                    onClick = onOpenLibrary,
                     highlighted = true,
-                    testTag = "home_chip_tools",
+                    testTag = "home_chip_library",
+                )
+                HomeQuickToolChip(
+                    icon = Icons.Rounded.Tune,
+                    label = if (showCarStereo) "Ocultar estéreo" else "Panel estéreo",
+                    onClick = { showCarStereo = !showCarStereo },
+                    highlighted = showCarStereo,
+                    testTag = "home_chip_stereo",
                 )
                 HomeQuickToolChip(
                     icon = Icons.Rounded.GraphicEq,
                     label = "En vivo",
                     onClick = onOpenLiveProcessor,
                     testTag = "home_chip_live_processor",
+                )
+                HomeQuickToolChip(
+                    icon = Icons.Rounded.DirectionsCar,
+                    label = "Modo Carro",
+                    onClick = onOpenCarMode,
+                    testTag = "home_chip_car_mode",
                 )
                 HomeQuickToolChip(
                     icon = Icons.Rounded.AutoAwesome,
@@ -475,134 +670,125 @@ fun HomeScreen(
                     testTag = "home_chip_recorder",
                 )
                 HomeQuickToolChip(
-                    icon = Icons.Rounded.DirectionsCar,
-                    label = "Modo Carro",
-                    onClick = onOpenCarMode,
-                    testTag = "home_chip_car_mode",
+                    icon = Icons.Rounded.Apps,
+                    label = "Herramientas",
+                    onClick = onOpenToolsHub,
+                    testTag = "home_chip_tools",
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Section Title: Canciones en tu teléfono (Tutorial Step 1 highlight zone starts here)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        onTutorialZoneBounds(0, coords.boundsInRoot())
-                    },
-            ) {
-                Row(
+            // Compact Now Playing Mini-Player (solo aparece cuando hay una canción activa)
+            val currentTrack = playbackState.currentTrack
+            if (currentTrack != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.songs_on_phone),
-                        color = colors.textPrimary,
-                        fontFamily = SpaceGroteskFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "${tracks.size}",
-                            color = colors.textMuted,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 12.sp,
-                        )
-                        IconButton(
-                            onClick = onRescanClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("home_rescan_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Actualizar canciones",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .onGloballyPositioned { coords ->
+                            onTutorialZoneBounds(1, coords.boundsInRoot())
                         }
-                    }
-                }
-
-                if (tracks.isEmpty()) {
+                        .clickable(onClick = onOpenPlayer)
+                        .testTag("home_mini_player"),
+                ) {
+                    // Barra de progreso fina superior
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                            .height(2.5.dp)
+                            .background(Color(0xFF25252E)),
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = colors.accent.copy(alpha = 0.7f),
-                                modifier = Modifier.size(44.dp),
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = when {
-                                    !hasAudioPermission -> "Necesitamos acceso al audio del teléfono para cargar tu música."
-                                    isScanning -> "Buscando música en tu teléfono…"
-                                    else -> "No se encontraron canciones en tu teléfono."
-                                },
-                                color = colors.textSecondary,
-                                fontSize = 14.sp,
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            if (!hasAudioPermission) {
-                                Button(
-                                    onClick = onRequestAudioPermission,
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                                ) {
-                                    Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Permitir audio del teléfono", fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { audioFilePicker.launch(arrayOf("audio/*")) },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.FolderOpen,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Abrir audio del teléfono / USB",
-                                        color = colors.textPrimary,
-                                    )
-                                }
-                            }
-                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(currentFraction)
+                                .height(2.5.dp)
+                                .background(colors.accentBright),
+                        )
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(tracks, key = { it.id }) { track ->
-                            val isCurrent = playbackState.currentTrack?.id == track.id
-                            HomeTrackRow(
-                                track = track,
-                                isCurrent = isCurrent,
-                                onClick = { onTrackClick(track) },
+                        AlbumArtImage(
+                            artUri = currentTrack.albumArtUri,
+                            contentDescription = "Portada de ${currentTrack.title}",
+                            cornerRadius = 10.dp,
+                            iconSize = 20.dp,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentTrack.title,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            HorizontalDivider(
-                                thickness = 0.6.dp,
-                                color = colors.border.copy(alpha = 0.45f),
+                            Text(
+                                text = "${currentTrack.artist} · ${formatDurationMs(playbackState.positionMs)} / ${formatDurationMs(playbackState.durationMs)}",
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = onPreviousClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("home_btn_previous"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Anterior",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(colors.accentBright, colors.accent, colors.accentDeep),
+                                    ),
+                                )
+                                .testTag("home_btn_play_pause")
+                                .clickable(onClick = onPlayPauseClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onNextClick,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("home_btn_next"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Siguiente",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
                 }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -612,6 +798,9 @@ fun HomeScreen(
 private fun HomeTrackRow(
     track: Track,
     isCurrent: Boolean,
+    isPlaying: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = LocalRetumberoColors.current
@@ -620,16 +809,42 @@ private fun HomeTrackRow(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("home_track_${track.id}")
-            .padding(vertical = 10.dp),
+            .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AlbumArtImage(
-            artUri = track.albumArtUri,
-            contentDescription = "Portada de ${track.title}",
-            cornerRadius = 8.dp,
-            iconSize = 22.dp,
-            modifier = Modifier.size(50.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            AlbumArtImage(
+                artUri = track.albumArtUri,
+                contentDescription = "Portada de ${track.title}",
+                cornerRadius = 9.dp,
+                iconSize = 22.dp,
+                modifier = Modifier
+                    .size(50.dp)
+                    .then(
+                        if (isCurrent) {
+                            Modifier.border(1.5.dp, colors.accentBright, RoundedCornerShape(9.dp))
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+            if (isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Reproduciendo",
+                        tint = colors.accentBright,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -649,19 +864,30 @@ private fun HomeTrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = formatDurationMs(track.durationMs),
             color = if (isCurrent) colors.accent else colors.textSecondary,
             fontFamily = JetBrainsMonoFamily,
-            fontSize = 12.5.sp,
+            fontSize = 12.sp,
         )
+        IconButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
+                tint = if (isFavorite) colors.accentBright else colors.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
 @Composable
 private fun HomeQuickToolChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     highlighted: Boolean = false,

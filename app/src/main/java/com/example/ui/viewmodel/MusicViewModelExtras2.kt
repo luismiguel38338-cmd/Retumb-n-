@@ -331,3 +331,68 @@ fun MusicViewModel.setLiveWidePercent(percent: Int) {
 fun MusicViewModel.setLiveRestorerLevelPercent(percent: Int) {
     updateLiveProcessorState(liveProcessorState.value.copy(restorerLevelPercent = percent.coerceIn(0, 100)))
 }
+
+// --- Apariencia, Fondo personalizado y Opciones de Desarrollador ---
+
+fun MusicViewModel.setMinimalistStyle(enabled: Boolean) {
+    updateSettings(appSettings.value.copy(minimalistStyle = enabled))
+}
+
+fun MusicViewModel.setCustomBackgroundFromUri(
+    context: android.content.Context,
+    uri: android.net.Uri,
+    onDone: (Boolean) -> Unit = {},
+) {
+    viewModelScope.launch {
+        val savedPath = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val dest = java.io.File(context.filesDir, "retumbon_custom_bg.jpg")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                } ?: return@runCatching null
+                dest.absolutePath
+            }.getOrNull()
+        }
+        if (savedPath != null) {
+            updateSettings(appSettings.value.copy(customBackgroundPath = savedPath))
+            onDone(true)
+        } else {
+            onDone(false)
+        }
+    }
+}
+
+fun MusicViewModel.setCustomBackgroundOpacity(opacity: Float) {
+    updateSettings(appSettings.value.copy(customBackgroundOpacity = opacity.coerceIn(0.10f, 0.55f)))
+}
+
+fun MusicViewModel.clearCustomBackground(context: android.content.Context) {
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            java.io.File(context.filesDir, "retumbon_custom_bg.jpg").delete()
+        }
+    }
+    updateSettings(appSettings.value.copy(customBackgroundPath = null))
+}
+
+fun MusicViewModel.setPreferFloat32Pcm(enabled: Boolean) {
+    updateSettings(appSettings.value.copy(preferFloat32Pcm = enabled))
+    flashStereoMessage(
+        if (enabled) "PCM 32-BIT FLOAT ACTIVADO (SE APLICA AL REINICIAR MOTOR)"
+        else "PCM 16-BIT ACTIVADO (SE APLICA AL REINICIAR MOTOR)"
+    )
+}
+
+fun MusicViewModel.setAudioBufferMode(mode: com.example.model.AudioBufferMode) {
+    updateSettings(appSettings.value.copy(audioBufferMode = mode))
+    flashStereoMessage("BÚFER DE AUDIO: ${mode.label.uppercase()}")
+}
+
+fun MusicViewModel.setShowDevAudioHud(enabled: Boolean) {
+    updateSettings(appSettings.value.copy(showDevAudioHud = enabled))
+}
+
+fun MusicViewModel.setPlayPauseFadeEnabled(enabled: Boolean) {
+    updateSettings(appSettings.value.copy(playPauseFadeEnabled = enabled))
+}
+

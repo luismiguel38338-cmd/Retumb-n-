@@ -170,3 +170,25 @@ data class RetumberoBackupBundle(
     val bassEngine: BassEngineState = BassEngineState(),
 )
 
+@Serializable
+data class DspPresetShareBundle(
+    val version: Int = 1,
+    val profileName: String = "Perfil Retumbón RD",
+    val createdAtMs: Long = 0L,
+    val bassEngine: BassEngineState = BassEngineState(),
+    val equalizer: EqualizerState = EqualizerState(),
+    val effects: SoundEffectsState = SoundEffectsState(),
+    val liveProcessor: LiveProcessorState = LiveProcessorState(),
+)
+
+@Serializable
+data class PlaybackResumeSnapshot(
+    val queueTrackIds: List<Long> = emptyList(),
+    val currentTrackId: Long? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val queueLabel: String = "Biblioteca",
+    val updatedAtMs: Long = 0L,
+)
+
+

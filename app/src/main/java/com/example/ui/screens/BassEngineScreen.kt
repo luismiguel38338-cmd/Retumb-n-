@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,22 +39,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.PlaybackUiState
 import com.example.model.BassEngineState
-import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DspCompactMiniPlayer
 import com.example.ui.components.DspRackSwitcher
 import com.example.ui.components.DspRackTab
-import com.example.ui.components.RetumberoBottomBar
+import com.example.ui.components.RetumberoSurfaceCard
 import com.example.ui.components.RotaryKnob
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.navigation.RetumberoRoute
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.LocalRetumberoMotion
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 import kotlin.math.roundToInt
 
 /**
@@ -64,6 +76,7 @@ fun BassEngineScreen(
     bassState: BassEngineState,
     eqMasterEnabled: Boolean,
     bassMeterBars: List<Float>,
+    bassPunch: Float = 0f,
     playbackState: PlaybackUiState,
     isFavorite: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
@@ -76,17 +89,35 @@ fun BassEngineScreen(
     onToggleFavorite: () -> Unit,
     onOpenPlayer: () -> Unit,
     onSelectDspRoute: (RetumberoRoute) -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val motion = LocalRetumberoMotion.current
+    val haptics = LocalRetumberoHaptics.current
     val effectiveActive = bassState.enabled && eqMasterEnabled
     val pillShape = RoundedCornerShape(50)
+
+    val pillFill by animateColorAsState(
+        targetValue = if (effectiveActive) colors.accent.copy(alpha = 0.16f) else Color(0xFF141418),
+        animationSpec = tween(durationMillis = motion.duration(220)),
+        label = "bass_pill_fill",
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = if (effectiveActive) colors.accentBright.copy(alpha = 0.85f) else Color(0xFF34343E),
+        animationSpec = tween(durationMillis = motion.duration(220)),
+        label = "bass_pill_border",
+    )
+    val readoutColor by animateColorAsState(
+        targetValue = if (effectiveActive) Color.White else colors.textMuted,
+        animationSpec = tween(durationMillis = motion.duration(200)),
+        label = "bass_readout_color",
+    )
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(retumberoScreenBackgroundBrush(hero = true))
             .windowInsetsPadding(WindowInsets.statusBars),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -106,24 +137,30 @@ fun BassEngineScreen(
                 onSelectRoute = onSelectDspRoute,
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Pastilla «MOTOR DE BAJO ACTIVO» (tocar para activar o desactivar)
             Box(
                 modifier = Modifier
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = 48.dp)
                     .clip(pillShape)
-                    .background(
-                        if (effectiveActive) colors.accent.copy(alpha = 0.14f) else Color(0xFF141418)
-                    )
+                    .background(pillFill)
                     .border(
                         width = 1.2.dp,
-                        color = if (effectiveActive) colors.accentBright.copy(alpha = 0.78f) else Color(0xFF34343E),
+                        color = pillBorder,
                         shape = pillShape,
                     )
+                    .retumberoInteractive(
+                        cornerRadius = 24.dp,
+                        pressedScale = 0.96f,
+                        hapticOnClick = false,
+                        onClick = {
+                            haptics.toggle()
+                            onToggleEnabled(!bassState.enabled)
+                        },
+                    )
                     .testTag("bass_engine_pill_toggle")
-                    .clickable { onToggleEnabled(!bassState.enabled) }
-                    .padding(horizontal = 20.dp, vertical = 9.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 val pillText = when {
@@ -141,12 +178,12 @@ fun BassEngineScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Valor gigante de intensidad
             Text(
                 text = "${bassState.intensityPercent}%",
-                color = if (effectiveActive) Color.White else colors.textMuted,
+                color = readoutColor,
                 fontFamily = SpaceGroteskFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 54.sp,
@@ -154,7 +191,7 @@ fun BassEngineScreen(
                 modifier = Modifier.testTag("bass_engine_intensity_readout"),
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Perilla grande central INTENSIDAD (0–100%)
             RotaryKnob(
@@ -180,18 +217,45 @@ fun BassEngineScreen(
                 letterSpacing = 1.5.sp,
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Medidor en vivo de nivel de bajo (barras rojas que reaccionan al audio real)
-            BassLiveBarMeter(
-                bars = bassMeterBars,
-                active = effectiveActive,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp)
-                    .height(48.dp)
-                    .testTag("bass_engine_live_meter"),
-            )
+            // Medidor en vivo + conos de subwoofer reaccionando en tiempo real al golpe de bajo
+            RetumberoSurfaceCard(
+                highlighted = effectiveActive,
+                cornerRadius = 16.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val livePulse = if (effectiveActive) bassPunch else 0f
+                    val intensityScale = bassState.intensityPercent / 100f
+
+                    SubwooferConePulse(
+                        bassPunch = livePulse,
+                        intensityFraction = intensityScale,
+                        active = effectiveActive,
+                    )
+
+                    BassLiveBarMeter(
+                        bars = bassMeterBars,
+                        active = effectiveActive,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("bass_engine_live_meter"),
+                    )
+
+                    SubwooferConePulse(
+                        bassPunch = livePulse,
+                        intensityFraction = intensityScale,
+                        active = effectiveActive,
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(22.dp))
 
@@ -284,7 +348,79 @@ fun BassEngineScreen(
             onToggleFavorite = onToggleFavorite,
             onBarClick = onOpenPlayer,
             showPreviousAndLabel = false,
+            artModifier = artModifier,
             modifier = Modifier.widthIn(max = 620.dp),
+        )
+    }
+}
+
+@Composable
+private fun SubwooferConePulse(
+    bassPunch: Float,
+    intensityFraction: Float,
+    active: Boolean,
+) {
+    val colors = LocalRetumberoColors.current
+    val motion = LocalRetumberoMotion.current
+
+    val targetScale = if (active) {
+        1f + (bassPunch.coerceIn(0f, 1f) * (0.09f + 0.08f * intensityFraction))
+    } else {
+        1f
+    }
+    val coneScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = if (motion.durationScale == 0f) {
+            tween(0)
+        } else {
+            spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessHigh)
+        },
+        label = "woofer_cone_scale",
+    )
+
+    Canvas(
+        modifier = Modifier
+            .size(48.dp)
+            .graphicsLayer {
+                scaleX = coneScale
+                scaleY = coneScale
+            },
+    ) {
+        val radius = size.minDimension / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+
+        // Aro exterior de suspensión del woofer
+        drawCircle(
+            color = Color(0xFF0A0A0E),
+            radius = radius,
+            center = center,
+        )
+        drawCircle(
+            color = if (active) colors.accentBright.copy(alpha = 0.45f + bassPunch * 0.45f) else Color(0xFF282832),
+            radius = radius - 1.5.dp.toPx(),
+            center = center,
+            style = Stroke(width = 2.dp.toPx()),
+        )
+        // Cono interior
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF23232B), Color(0xFF101014)),
+                center = center,
+                radius = radius * 0.78f,
+            ),
+            radius = radius * 0.76f,
+            center = center,
+        )
+        // Domo central con brillo rojo reactivo
+        drawCircle(
+            color = if (active) colors.accent.copy(alpha = 0.4f + bassPunch * 0.6f) else Color(0xFF331418),
+            radius = radius * 0.30f,
+            center = center,
+        )
+        drawCircle(
+            color = if (active) colors.accentBright else colors.textMuted,
+            radius = radius * 0.13f,
+            center = center,
         )
     }
 }

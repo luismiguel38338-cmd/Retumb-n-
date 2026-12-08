@@ -59,6 +59,7 @@ import com.example.ui.components.formatSleepRemaining
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 /**
  * Pantalla 45 (PDF p.47): TEMPORIZADOR PARA DORMIR (con cuenta regresiva, fin de canción y bajada suave).
@@ -76,7 +77,7 @@ fun SleepTimerScreen(
 ) {
     val colors = LocalRetumberoColors.current
 
-    val initialMinutes = if (settings.sleepTimerMinutes in listOf(10, 20, 30, 45, 60)) {
+    val initialMinutes = if (settings.sleepTimerMinutes in listOf(15, 30, 45, 60, 90)) {
         settings.sleepTimerMinutes
     } else 30
 
@@ -96,11 +97,7 @@ fun SleepTimerScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF141118), colors.background, colors.background)
-                )
-            )
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -197,12 +194,12 @@ fun SleepTimerScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Chips rápidos 10, 20, 30, 45, 60 min
+            // Chips rápidos 15, 30, 45, 60, 90 min
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf(10, 20, 30, 45, 60).forEach { mins ->
+                listOf(15, 30, 45, 60, 90).forEach { mins ->
                     val selected = !endOfTrackDraft && selectedMinutes == mins
                     Box(
                         modifier = Modifier

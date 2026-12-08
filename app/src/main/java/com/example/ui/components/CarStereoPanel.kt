@@ -157,8 +157,8 @@ fun CarStereoPanel(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onPreviousClick)
+                            .clip(RoundedCornerShape(6.dp))
+                            .retumberoInteractive(cornerRadius = 6.dp, onClick = onPreviousClick)
                             .testTag("stereo_btn_prev")
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     ) {
@@ -178,8 +178,8 @@ fun CarStereoPanel(
                     )
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onNextClick)
+                            .clip(RoundedCornerShape(6.dp))
+                            .retumberoInteractive(cornerRadius = 6.dp, onClick = onNextClick)
                             .testTag("stereo_btn_next")
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     ) {
@@ -394,7 +394,7 @@ private fun StereoMetalButton(
                 color = if (active) colors.accent.copy(alpha = 0.85f) else Color(0xFF393944),
                 shape = shape,
             )
-            .clickable(onClick = onClick)
+            .retumberoInteractive(cornerRadius = 7.dp, pressedScale = 0.95f, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

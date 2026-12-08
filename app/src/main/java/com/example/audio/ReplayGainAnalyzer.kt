@@ -50,6 +50,8 @@ class ReplayGainAnalyzer(private val context: Context) {
             codec.configure(format, null, null, 0)
             codec.start()
 
+            var isFloatPcm = format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
             val info = MediaCodec.BufferInfo()
             var sumSq = 0.0
             var sampleCount = 0L
@@ -76,16 +78,30 @@ class ReplayGainAnalyzer(private val context: Context) {
                 }
 
                 val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    isFloatPcm = outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
-                        val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        while (shortBuf.hasRemaining() && sampleCount < maxSamplesToAnalyze) {
-                            val s = shortBuf.get().toDouble() / 32768.0
-                            sumSq += s * s
-                            sampleCount++
+                        val ordered = outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                        if (isFloatPcm) {
+                            val floatBuf = ordered.asFloatBuffer()
+                            while (floatBuf.hasRemaining() && sampleCount < maxSamplesToAnalyze) {
+                                val s = floatBuf.get().toDouble().coerceIn(-1.0, 1.0)
+                                sumSq += s * s
+                                sampleCount++
+                            }
+                        } else {
+                            val shortBuf = ordered.asShortBuffer()
+                            while (shortBuf.hasRemaining() && sampleCount < maxSamplesToAnalyze) {
+                                val s = shortBuf.get().toDouble() / 32768.0
+                                sumSq += s * s
+                                sampleCount++
+                            }
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)

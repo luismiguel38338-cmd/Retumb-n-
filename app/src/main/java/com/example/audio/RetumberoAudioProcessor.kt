@@ -46,7 +46,8 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
 
     companion object {
         const val SAFETY_HEADROOM_MINUS_6DB = 0.5011872336272722 // 10^(-6 / 20)
-        const val LIMITER_CEILING_MINUS_1DB = 0.8912509381337456 // 10^(-1 / 20)
+        const val LIMITER_CEILING_MINUS_0_3DB = 0.9660508789898134 // 10^(-0.3 / 20)
+        const val LIMITER_CEILING_MINUS_1DB = 0.8912509381337456 // Compatibilidad histórica (-1 dBFS)
         const val RAMP_TAU_SECONDS = 0.0135 // 3 * tau ≈ 40.5 ms settle time (35–50 ms)
 
         fun computeRampSlewCoeff(sampleRate: Int, tauSeconds: Double = RAMP_TAU_SECONDS): Double {
@@ -54,6 +55,18 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
             return (1.0 - exp(-1.0 / (tauSeconds * sr))).coerceIn(0.0002, 1.0)
         }
     }
+
+    data class AudioEngineDevTelemetry(
+        val encodingLabel: String = "PCM 16-bit",
+        val sampleRateHz: Int = 44100,
+        val channelCount: Int = 2,
+        val isFloat32Active: Boolean = false,
+        val headroomDb: Float = 0f,
+        val limiterGrDb: Float = 0f,
+        val peakDbfs: Float = -60f,
+        val limiterCeilingDb: Float = -0.3f,
+        val dspBypassed: Boolean = false,
+    )
 
     private val bandFilters = Array(EQ_FREQUENCIES_HZ.size) { BiquadFilter() }
     private val proBandFilters = Array(EQ_PRO_FREQUENCIES_HZ.size) { BiquadFilter() }
@@ -63,6 +76,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     // Filtros del Motor de Reconstrucción de Bajo
     private val bassEngineExtractBandPass = BiquadFilter()
     private val bassEngineSubLowPass = BiquadFilter()
+    private val bassEngineHarmonicLowPass = BiquadFilter()
     private val bassEngineSweepShelf = BiquadFilter()
 
     // Filtros del Procesador en Vivo («Epic Bass»)
@@ -107,7 +121,11 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     @Volatile private var hasActiveDspProcessing = false
     @Volatile private var targetInputNormGain = 1.0
     @Volatile private var targetDspHeadroomLinear = 1.0
+    @Volatile private var targetDspHeadroomDb = 0.0
     @Volatile private var targetOutputFadeGain = 1.0
+    @Volatile private var targetDspVolumeGain = 1.0
+    @Volatile private var targetPlayPauseFadeGain = 1.0
+    @Volatile private var targetDuckingGain = 1.0
     @Volatile private var targetLeftGain = 1.0
     @Volatile private var targetRightGain = 1.0
     @Volatile private var targetStereoWidth = 1.0
@@ -128,11 +146,13 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
 
     private var currentSampleRate = 44100
     private var currentChannelCount = 2
+    private var currentInputEncoding = C.ENCODING_PCM_16BIT
 
     // Coeficientes calibrados por sampleRate en onConfigure()
     private var rampSlewCoeff = computeRampSlewCoeff(44100)
-    private var limiterAttackCoeff = exp(-1.0 / (0.0005 * 44100))
-    private var limiterReleaseCoeff = exp(-1.0 / (0.080 * 44100))
+    private var fastPlayRampSlewCoeff = computeRampSlewCoeff(44100, 0.010) // ~30 ms rampa Play/Pausa
+    private var limiterAttackCoeff = exp(-1.0 / (0.0004 * 44100))
+    private var limiterReleaseCoeff = exp(-1.0 / (0.085 * 44100))
     private var nightAttackCoeff = exp(-1.0 / (0.005 * 44100))
     private var nightReleaseCoeff = exp(-1.0 / (0.120 * 44100))
     private var vocalLowPassAlpha = (2.0 * PI * 135.0 / 44100).coerceIn(0.005, 0.25)
@@ -144,6 +164,9 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     private var smoothedInputNormGain = 1.0
     private var smoothedDspHeadroomLinear = 1.0
     private var smoothedOutputFadeGain = 1.0
+    private var smoothedDspVolumeGain = 1.0
+    private var smoothedPlayPauseFadeGain = 1.0
+    private var smoothedDuckingGain = 1.0
     private var smoothedLeftGain = 1.0
     private var smoothedRightGain = 1.0
     private var smoothedStereoWidth = 1.0
@@ -157,6 +180,9 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     private var vocalLowPreserveState = 0.0
     private var peakDangerHoldCount = 0
     private var framesSinceDangerPeak = 0
+
+    private val _devTelemetryFlow = MutableStateFlow(AudioEngineDevTelemetry())
+    val devTelemetryFlow: StateFlow<AudioEngineDevTelemetry> = _devTelemetryFlow.asStateFlow()
 
     // Estado del divisor sub-armónico de octava por canal (L/R + extra)
     private val octaveLastSign = IntArray(8) { 1 }
@@ -248,6 +274,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         subShelfFilter.setSmoothTransitions(smooth)
         bassEngineExtractBandPass.setSmoothTransitions(smooth)
         bassEngineSubLowPass.setSmoothTransitions(smooth)
+        bassEngineHarmonicLowPass.setSmoothTransitions(smooth)
         bassEngineSweepShelf.setSmoothTransitions(smooth)
         warmthLowShelfFilter.setSmoothTransitions(smooth)
         warmthHighShelfFilter.setSmoothTransitions(smooth)
@@ -276,6 +303,32 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         targetOutputFadeGain = fadeGain.toDouble()
     }
 
+    /** Ganancia de volumen perceptual suavizada dentro del propio DSP (cero chasquidos al deslizar). */
+    fun setDspVolumeGain(linearGain: Float) {
+        targetDspVolumeGain = linearGain.toDouble().coerceIn(0.0, 1.35)
+    }
+
+    /** Rampa breve Play/Pausa (~30-40 ms) sin cortes bruscos. */
+    fun triggerPlayFadeIn(immediateStartZero: Boolean = true) {
+        if (immediateStartZero) {
+            smoothedPlayPauseFadeGain = 0.02
+        }
+        targetPlayPauseFadeGain = 1.0
+    }
+
+    fun triggerPauseFadeOut() {
+        targetPlayPauseFadeGain = 0.0
+    }
+
+    fun restorePlayPauseGainImmediate() {
+        smoothedPlayPauseFadeGain = 1.0
+        targetPlayPauseFadeGain = 1.0
+    }
+
+    fun setDuckingGain(duckGain: Float) {
+        targetDuckingGain = duckGain.toDouble().coerceIn(0.0, 1.0)
+    }
+
     fun clearSpectrum() {
         smoothedSpectrum.fill(0f)
         smoothedBassBars.fill(0f)
@@ -287,19 +340,24 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         _bassMeterBarsFlow.value = List(bassMeterBarCount) { 0f }
         _dangerousLevelFlow.value = false
         _liveTelemetryFlow.value = LiveProcessorTelemetry()
+        emitDevTelemetry()
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        currentInputEncoding = inputAudioFormat.encoding
         currentSampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
         currentChannelCount = inputAudioFormat.channelCount.coerceIn(1, 8)
         liveDecimFactor = if (currentSampleRate >= 32000) 4 else 2
 
         rampSlewCoeff = computeRampSlewCoeff(currentSampleRate)
-        limiterAttackCoeff = exp(-1.0 / (0.0005 * currentSampleRate))
-        limiterReleaseCoeff = exp(-1.0 / (0.080 * currentSampleRate))
+        fastPlayRampSlewCoeff = computeRampSlewCoeff(currentSampleRate, 0.010)
+        limiterAttackCoeff = exp(-1.0 / (0.0004 * currentSampleRate))
+        limiterReleaseCoeff = exp(-1.0 / (0.085 * currentSampleRate))
         nightAttackCoeff = exp(-1.0 / (0.005 * currentSampleRate))
         nightReleaseCoeff = exp(-1.0 / (0.120 * currentSampleRate))
         vocalLowPassAlpha = (2.0 * PI * 135.0 / currentSampleRate).coerceIn(0.005, 0.25)
@@ -310,6 +368,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         stereoExpander.configure(currentSampleRate)
         recomputeFilters()
         buildAnalyzerTables(currentSampleRate)
+        emitDevTelemetry()
         return inputAudioFormat
     }
 
@@ -320,6 +379,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         subShelfFilter.reset()
         bassEngineExtractBandPass.reset()
         bassEngineSubLowPass.reset()
+        bassEngineHarmonicLowPass.reset()
         bassEngineSweepShelf.reset()
         warmthLowShelfFilter.reset()
         warmthHighShelfFilter.reset()
@@ -335,6 +395,9 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         smoothedInputNormGain = targetInputNormGain
         smoothedDspHeadroomLinear = targetDspHeadroomLinear
         smoothedOutputFadeGain = targetOutputFadeGain
+        smoothedDspVolumeGain = targetDspVolumeGain
+        smoothedPlayPauseFadeGain = targetPlayPauseFadeGain
+        smoothedDuckingGain = targetDuckingGain
         smoothedLeftGain = targetLeftGain
         smoothedRightGain = targetRightGain
         smoothedStereoWidth = targetStereoWidth
@@ -362,6 +425,23 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         clearSpectrum()
     }
 
+    private fun emitDevTelemetry() {
+        val peakLin = smoothedPeakLinear.coerceAtLeast(1e-4)
+        val peakDb = (20.0 * log10(peakLin)).toFloat().coerceIn(-60f, 0f)
+        val isFloat = currentInputEncoding == C.ENCODING_PCM_FLOAT
+        _devTelemetryFlow.value = AudioEngineDevTelemetry(
+            encodingLabel = if (isFloat) "PCM 32-bit Float" else "PCM 16-bit",
+            sampleRateHz = currentSampleRate,
+            channelCount = currentChannelCount,
+            isFloat32Active = isFloat,
+            headroomDb = targetDspHeadroomDb.toFloat(),
+            limiterGrDb = smoothedLimiterGrDb.toFloat(),
+            peakDbfs = peakDb,
+            limiterCeilingDb = -0.3f,
+            dspBypassed = !cachedMasterActive,
+        )
+    }
+
     private fun recomputeFilters() {
         val eq = eqState
         val fx = effectsState
@@ -369,7 +449,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         val bass = bassEngineState
         val masterActive = eq.enabled
         val q10 = if (appSettings.highAudioQuality) 1.414 else 1.25
-        val q31 = 4.3
+        val q31 = 3.25 // Fase mínima suave entre bandas ISO vecinas sin picos ni resonancias artificiales
 
         for (i in EQ_FREQUENCIES_HZ.indices) {
             var gainDb = if (masterActive) eq.bandGainsDb.getOrElse(i) { 0f }.toDouble() else 0.0
@@ -422,6 +502,11 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         bassEngineSubLowPass.configureLowPass(
             sampleRate = currentSampleRate,
             cutoffFreqHz = (sweepHz * 2.15).coerceIn(75.0, 130.0),
+            q = 0.707,
+        )
+        bassEngineHarmonicLowPass.configureLowPass(
+            sampleRate = currentSampleRate,
+            cutoffFreqHz = (sweepHz * 3.8).coerceIn(135.0, 210.0),
             q = 0.707,
         )
         val sweepShelfGainDb = if (masterActive && bass.enabled) {
@@ -544,9 +629,14 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         targetInputNormGain = if (anyDspActive && s.evenVolumeEnabled) currentTrackGainLinear else 1.0
 
         // Headroom obligatorio de -6 dB + compensación negativa dinámica ANTES de EQ y Motor de Bajo
+        val totalHeadroomDb = if (anyDspActive) {
+            -6.0 + computeAntiDistortionPreampDb(eq, bass, fx, masterActive)
+        } else {
+            0.0
+        }
+        targetDspHeadroomDb = totalHeadroomDb
         targetDspHeadroomLinear = if (anyDspActive) {
-            val eqAndDspComp = computeAntiDistortionPreampDb(eq, bass, fx, masterActive)
-            10.0.pow((-6.0 + eqAndDspComp) / 20.0)
+            10.0.pow(totalHeadroomDb / 20.0)
         } else {
             1.0
         }
@@ -600,6 +690,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
             smoothedTubeDrive = targetTubeDrive
             smoothedRestorerMix = targetRestorerMix
         }
+        emitDevTelemetry()
     }
 
     private fun buildAnalyzerTables(sampleRate: Int) {
@@ -674,6 +765,8 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
 
         val outputBuffer = replaceOutputBuffer(remaining)
         val channels = currentChannelCount
+        val isFloatInput = currentInputEncoding == C.ENCODING_PCM_FLOAT
+        val bytesPerSample = if (isFloatInput) 4 else 2
         val masterActive = cachedMasterActive
         val dspActive = hasActiveDspProcessing
         val useProFilters = cachedUseProFilters
@@ -682,16 +775,20 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         val warnEnabled = cachedWarnEnabled
 
         val slew = if (smoothEnabled) rampSlewCoeff else 1.0
+        val playSlew = fastPlayRampSlewCoeff
         val limAttack = limiterAttackCoeff
         val limRelease = limiterReleaseCoeff
         val nAttack = nightAttackCoeff
         val nRelease = nightReleaseCoeff
         val lpAlpha = vocalLowPassAlpha
-        val ceiling = LIMITER_CEILING_MINUS_1DB
+        val ceiling = LIMITER_CEILING_MINUS_0_3DB
 
         val tgtNorm = targetInputNormGain
         val tgtHeadroom = targetDspHeadroomLinear
         val tgtFade = targetOutputFadeGain
+        val tgtDspVol = targetDspVolumeGain
+        val tgtPlayPause = targetPlayPauseFadeGain
+        val tgtDuck = targetDuckingGain
         val tgtLeft = targetLeftGain
         val tgtRight = targetRightGain
         val tgtWidth = targetStereoWidth
@@ -705,7 +802,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         val vocalMix = if (channels == 2) targetVocalMix else 0.0
         val nightComp = targetNightComp
 
-        val frameBytes = channels * 2
+        val frameBytes = channels * bytesPerSample
         val frameCount = remaining / frameBytes
         var blockDangerHits = 0
         var blockMinLimiterRatio = 1.0
@@ -715,6 +812,9 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
             smoothedInputNormGain += (tgtNorm - smoothedInputNormGain) * slew
             smoothedDspHeadroomLinear += (tgtHeadroom - smoothedDspHeadroomLinear) * slew
             smoothedOutputFadeGain += (tgtFade - smoothedOutputFadeGain) * slew
+            smoothedDspVolumeGain += (tgtDspVol - smoothedDspVolumeGain) * slew
+            smoothedPlayPauseFadeGain += (tgtPlayPause - smoothedPlayPauseFadeGain) * playSlew
+            smoothedDuckingGain += (tgtDuck - smoothedDuckingGain) * slew
             smoothedLeftGain += (tgtLeft - smoothedLeftGain) * slew
             smoothedRightGain += (tgtRight - smoothedRightGain) * slew
             smoothedStereoWidth += (tgtWidth - smoothedStereoWidth) * slew
@@ -736,6 +836,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                 subShelfFilter.stepRamp(true, slew)
                 bassEngineExtractBandPass.stepRamp(true, slew)
                 bassEngineSubLowPass.stepRamp(true, slew)
+                bassEngineHarmonicLowPass.stepRamp(true, slew)
                 bassEngineSweepShelf.stepRamp(true, slew)
                 warmthLowShelfFilter.stepRamp(true, slew)
                 warmthHighShelfFilter.stepRamp(true, slew)
@@ -743,12 +844,22 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                 restorerHarmonicBandPassFilter.stepRamp(true, slew)
             }
 
+            val outputEnvGain = smoothedOutputFadeGain * smoothedDspVolumeGain * smoothedPlayPauseFadeGain * smoothedDuckingGain
+
             if (channels == 2) {
-                var l = inputBuffer.getShort().toDouble() / 32768.0
-                var r = inputBuffer.getShort().toDouble() / 32768.0
+                var l = if (isFloatInput) {
+                    inputBuffer.getFloat().toDouble()
+                } else {
+                    inputBuffer.getShort().toDouble() / 32768.0
+                }
+                var r = if (isFloatInput) {
+                    inputBuffer.getFloat().toDouble()
+                } else {
+                    inputBuffer.getShort().toDouble() / 32768.0
+                }
 
                 if (dspActive) {
-                    // 1) Normalización (Volumen parejo) + Headroom (-6 dB mínimo + comp negativa) ANTES de EQ/Bajo
+                    // 1) Preamp: Normalización (Volumen parejo) + Headroom (-6 dB + comp negativa)
                     val inputStageGain = smoothedInputNormGain * smoothedDspHeadroomLinear
                     l *= inputStageGain
                     r *= inputStageGain
@@ -762,7 +873,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         r = r * (1.0 - vocalMix) + pistaSample * vocalMix
                     }
 
-                    // 2) Motor de Reconstrucción de Bajo (octava sub-armónica real)
+                    // 2) Motor de Bajo (octava sub-armónica + armónicos superiores limpios para bocina)
                     if (smoothedBassEngineMix > 0.002) {
                         val subL = synthesizeSubHarmonicBass(0, l, smoothedBassEngineMix)
                         val subR = synthesizeSubHarmonicBass(1, r, smoothedBassEngineMix)
@@ -770,7 +881,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         r = bassEngineSweepShelf.processSample(1, r + subR)
                     }
 
-                    // 3) Ecualizador de 31 bandas ISO o 10 bandas + estanterías de bajo
+                    // 3) Ecualizador 31 bandas ISO (o 10 bandas) + refuerzos
                     if (useProFilters) {
                         for (b in proBandFilters.indices) {
                             l = proBandFilters[b].processSample(0, l)
@@ -787,7 +898,6 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                     l = subShelfFilter.processSample(0, l)
                     r = subShelfFilter.processSample(1, r)
 
-                    // 4) Procesador cálido opcional (Tube + Calidez + Restaurador secundario)
                     if (smoothedTubeStripMix > 0.002) {
                         if (smoothedTubeDrive > 0.005) {
                             l = applyTubeWarmthWaveshaper(l, smoothedTubeDrive * smoothedTubeStripMix * 0.45)
@@ -803,13 +913,15 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         r += processBassRestorerChannel(1, r, smoothedRestorerMix)
                     }
 
-                    // 5) Efectos Espaciales pre-asignados (Schroeder 14ms + Expansor 35ms RT60 ~1.75s)
+                    // 4) Reverb Schroeder (14 ms pre-delay · 4 comb + 2 all-pass)
                     if (smoothedBassReverbMix > 0.001) {
                         val revL = schroederReverb.processSample(0, l)
                         val revR = schroederReverb.processSample(1, r)
                         l += revL * smoothedBassReverbMix
                         r += revR * smoothedBassReverbMix
                     }
+
+                    // 5) Expansor Estéreo (35 ms pre-delay · RT60 1.5–2 s)
                     if (smoothedStereoExpanderMix > 0.001) {
                         val expL = stereoExpander.processSample(0, l)
                         val expR = stereoExpander.processSample(1, r)
@@ -843,15 +955,16 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                     }
                 }
 
-                val preLimitL = l * smoothedLeftGain * smoothedOutputFadeGain
-                val preLimitR = r * smoothedRightGain * smoothedOutputFadeGain
+                val preLimitL = l * smoothedLeftGain * outputEnvGain
+                val preLimitR = r * smoothedRightGain * outputEnvGain
                 val prePeak = max(abs(preLimitL), abs(preLimitR))
                 if (prePeak > ceiling) {
                     blockDangerHits++
                 }
 
-                // 6) Limitador de pico brick-wall al final (-1 dBFS = 0.89125) con ataque rápido y liberación suave
-                if (!masterActive && prePeak <= ceiling && limiterEnvGain >= 0.9999) {
+                // 6) Limitador final con soft-clipping al techo -0.3 dB (0.96605)
+                val skipLimiter = !masterActive && prePeak <= ceiling && limiterEnvGain >= 0.9999
+                if (skipLimiter) {
                     l = preLimitL
                     r = preLimitR
                 } else {
@@ -862,8 +975,8 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         releaseCoeff = limRelease,
                         protectSoftly = protectSpeakers,
                     )
-                    l = (preLimitL * limGain).coerceIn(-ceiling, ceiling)
-                    r = (preLimitR * limGain).coerceIn(-ceiling, ceiling)
+                    l = applySoftClipCeiling(preLimitL * limGain, ceiling)
+                    r = applySoftClipCeiling(preLimitR * limGain, ceiling)
                     if (limGain < blockMinLimiterRatio) {
                         blockMinLimiterRatio = limGain
                     }
@@ -873,12 +986,21 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                 blockPeakLinear = max(blockPeakLinear, max(abs(l), abs(r)))
                 feedAnalyzer(postMono)
 
-                outputBuffer.putShort((l * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
-                outputBuffer.putShort((r * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                if (isFloatInput) {
+                    outputBuffer.putFloat(l.coerceIn(-ceiling, ceiling).toFloat())
+                    outputBuffer.putFloat(r.coerceIn(-ceiling, ceiling).toFloat())
+                } else {
+                    outputBuffer.putShort((l * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                    outputBuffer.putShort((r * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                }
             } else {
                 var monoAccum = 0.0
                 for (ch in 0 until channels) {
-                    var sIn = inputBuffer.getShort().toDouble() / 32768.0
+                    var sIn = if (isFloatInput) {
+                        inputBuffer.getFloat().toDouble()
+                    } else {
+                        inputBuffer.getShort().toDouble() / 32768.0
+                    }
                     if (dspActive) {
                         sIn *= smoothedInputNormGain * smoothedDspHeadroomLinear
                         if (smoothedBassEngineMix > 0.002) {
@@ -918,7 +1040,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         1 -> smoothedRightGain
                         else -> 1.0
                     }
-                    val preLimit = sIn * chGain * smoothedOutputFadeGain
+                    val preLimit = sIn * chGain * outputEnvGain
                     val mag = abs(preLimit)
                     if (mag > ceiling) blockDangerHits++
 
@@ -935,11 +1057,15 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
                         if (limGain < blockMinLimiterRatio) {
                             blockMinLimiterRatio = limGain
                         }
-                        (preLimit * limGain).coerceIn(-ceiling, ceiling)
+                        applySoftClipCeiling(preLimit * limGain, ceiling)
                     }
                     blockPeakLinear = max(blockPeakLinear, abs(sOut))
                     monoAccum += sOut
-                    outputBuffer.putShort((sOut * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                    if (isFloatInput) {
+                        outputBuffer.putFloat(sOut.coerceIn(-ceiling, ceiling).toFloat())
+                    } else {
+                        outputBuffer.putShort((sOut * 32767.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                    }
                 }
                 feedAnalyzer(monoAccum / channels)
             }
@@ -984,8 +1110,23 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     }
 
     /**
-     * Limitador envolvente de pico brick-wall (tope -1 dBFS = 0.89125) con ataque rápido (~0.5 ms)
-     * y liberación suave (~80 ms) para evitar distorsión/zumbido por waveshaping estático.
+     * Soft-clipping transparente en la zona superior (92%–100% del techo -0.3 dB)
+     * para garantizar que la salida NUNCA supere -0.3 dB ni suene quebrada.
+     */
+    private fun applySoftClipCeiling(sample: Double, ceiling: Double): Double {
+        val softKnee = ceiling * 0.92
+        val mag = abs(sample)
+        if (mag <= softKnee) return sample
+        val margin = (ceiling - softKnee).coerceAtLeast(1e-5)
+        val excess = mag - softKnee
+        val shapedMag = softKnee + margin * tanh(excess / margin)
+        val clampedMag = min(shapedMag, ceiling)
+        return if (sample >= 0.0) clampedMag else -clampedMag
+    }
+
+    /**
+     * Limitador envolvente de pico (techo -0.3 dB = 0.96605) con ataque rápido (~0.4 ms)
+     * y liberación suave (~85 ms) para evitar distorsión/bombeo.
      */
     private fun stepPeakLimiterEnvelope(
         peak: Double,
@@ -994,12 +1135,13 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         releaseCoeff: Double,
         protectSoftly: Boolean,
     ): Double {
-        val kneeStart = if (protectSoftly) ceiling * 0.94 else ceiling
+        val kneeStart = if (protectSoftly) ceiling * 0.90 else ceiling * 0.96
         val targetGain = when {
             peak <= kneeStart -> 1.0
-            peak <= ceiling && protectSoftly -> {
+            peak <= ceiling -> {
                 val over = (peak - kneeStart) / (ceiling - kneeStart).coerceAtLeast(1e-4)
-                val softTarget = kneeStart + (ceiling - kneeStart) * (over * 0.65)
+                val compressionSlope = if (protectSoftly) 0.58 else 0.78
+                val softTarget = kneeStart + (ceiling - kneeStart) * (over * compressionSlope)
                 (softTarget / peak).coerceAtMost(1.0)
             }
             else -> (ceiling / peak).coerceAtMost(1.0)
@@ -1011,7 +1153,6 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
             releaseCoeff * limiterEnvGain + (1.0 - releaseCoeff) * targetGain
         }
 
-        // Garantía estricta de techo -1 dBFS sin ningún pico por encima
         if (peak * limiterEnvGain > ceiling && peak > 1e-6) {
             limiterEnvGain = (ceiling / peak).coerceAtMost(limiterEnvGain)
         }
@@ -1019,9 +1160,9 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
     }
 
     /**
-     * Sintetizador sub-armónico de octava inferior para el Motor de Reconstrucción de Bajo:
-     * extrae la banda de transición sobre el corte (35–80 Hz), detecta cruces por cero para dividir
-     * la frecuencia a la mitad (1 octava abajo), sigue la envolvente dinámica y limpia armónicos altos.
+     * Sintetizador sub-armónico de octava inferior + generador sutil de 2º/3º armónico superior
+     * para que el bajo suene lleno en subwoofers y también perceptible en la bocina pequeña del teléfono
+     * sin inflar la ganancia total de salida.
      */
     private fun synthesizeSubHarmonicBass(channel: Int, sample: Double, intensityMix: Double): Double {
         val band = bassEngineExtractBandPass.processSample(channel, sample)
@@ -1035,9 +1176,11 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
         }
         octaveLastSign[channel] = sign
 
-        val subRaw = octaveFlipState[channel] * env * 1.85 + tanh(band * 1.4) * 0.35
-        val cleanSub = bassEngineSubLowPass.processSample(channel, subRaw)
-        return cleanSub * (intensityMix * 0.72)
+        val subOctave = octaveFlipState[channel] * env * 1.45
+        val upperHarmonicsRaw = tanh(band * 1.65) * 0.28 + (band * abs(band)) * 0.14
+        val cleanSub = bassEngineSubLowPass.processSample(channel, subOctave)
+        val cleanUpper = bassEngineHarmonicLowPass.processSample(channel, upperHarmonicsRaw)
+        return (cleanSub * 0.68 + cleanUpper * 0.26) * intensityMix
     }
 
     /** Saturador armónico cálido tipo válvula con sesgo asimétrico suave (0 = sin efecto). */
@@ -1184,6 +1327,7 @@ class RetumberoAudioProcessor : BaseAudioProcessor() {
             peakDb = peakDb,
             limiterGrDb = smoothedLimiterGrDb.toFloat(),
         )
+        emitDevTelemetry()
     }
 
     /**

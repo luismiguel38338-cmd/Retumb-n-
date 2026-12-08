@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NightsStay
@@ -125,6 +126,7 @@ fun ToolsHubSheet(
     )
 
     val smartLibraryTools = listOf(
+        ToolEntry("Biblioteca", Icons.Rounded.LibraryMusic, RetumberoRoute.Library(), "tool_library"),
         ToolEntry("Por género", Icons.Rounded.Category, RetumberoRoute.GenresExplore, "tool_genres"),
         ToolEntry("Canciones nuevas", Icons.Rounded.FiberNew, RetumberoRoute.NewSongsScan, "tool_new_songs"),
         ToolEntry("Ordenar lista", Icons.AutoMirrored.Rounded.Sort, RetumberoRoute.SortLibrary, "tool_sort_library"),

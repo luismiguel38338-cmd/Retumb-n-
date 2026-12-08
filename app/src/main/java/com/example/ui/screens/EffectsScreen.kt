@@ -1,10 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,10 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,16 +37,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.PlaybackUiState
 import com.example.model.SoundEffectsState
-import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DspCompactMiniPlayer
 import com.example.ui.components.DspRackSwitcher
 import com.example.ui.components.DspRackTab
-import com.example.ui.components.RetumberoBottomBar
+import com.example.ui.components.RetumberoSurfaceCard
+import com.example.ui.components.RetumberoSwitch
 import com.example.ui.components.RotaryKnob
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.navigation.RetumberoRoute
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoMotion
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 import kotlin.math.roundToInt
 
 /**
@@ -75,7 +78,7 @@ fun EffectsScreen(
     onToggleFavorite: () -> Unit,
     onOpenPlayer: () -> Unit,
     onSelectDspRoute: (RetumberoRoute) -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
@@ -83,7 +86,7 @@ fun EffectsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -106,9 +109,9 @@ fun EffectsScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
+                        .retumberoInteractive(cornerRadius = 10.dp, onClick = onBackToDspRack)
                         .testTag("effects_back_dsp_rack")
-                        .clickable(onClick = onBackToDspRack)
-                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                        .padding(vertical = 8.dp, horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -136,10 +139,10 @@ fun EffectsScreen(
                     fontSize = 12.5.sp,
                     letterSpacing = 1.sp,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .retumberoInteractive(cornerRadius = 10.dp, onClick = onOpenOutputRoute)
                         .testTag("effects_output_button")
-                        .clickable(onClick = onOpenOutputRoute)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
 
@@ -212,6 +215,7 @@ fun EffectsScreen(
             onToggleFavorite = onToggleFavorite,
             onBarClick = onOpenPlayer,
             showPreviousAndLabel = false,
+            artModifier = artModifier,
             modifier = Modifier.widthIn(max = 620.dp),
         )
     }
@@ -230,19 +234,18 @@ private fun SpatialEffectCard(
     knobTag: String,
 ) {
     val colors = LocalRetumberoColors.current
-    val cardShape = RoundedCornerShape(18.dp)
+    val motion = LocalRetumberoMotion.current
+    val statusColor by animateColorAsState(
+        targetValue = if (enabled) colors.accentBright else colors.textMuted,
+        animationSpec = tween(durationMillis = motion.duration(180)),
+        label = "spatial_status_color",
+    )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(Color(0xFF121216))
-            .border(
-                width = 1.dp,
-                color = if (enabled && amountPercent > 0) colors.accent.copy(alpha = 0.55f) else Color(0xFF26262F),
-                shape = cardShape,
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+    RetumberoSurfaceCard(
+        highlighted = enabled && amountPercent > 0,
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -260,15 +263,9 @@ private fun SpatialEffectCard(
                     .weight(1f)
                     .padding(end = 12.dp),
             )
-            Switch(
+            RetumberoSwitch(
                 checked = enabled,
                 onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = colors.accentBright,
-                    uncheckedThumbColor = colors.textSecondary,
-                    uncheckedTrackColor = Color(0xFF23232B),
-                ),
                 modifier = Modifier.testTag(switchTag),
             )
         }
@@ -293,7 +290,7 @@ private fun SpatialEffectCard(
             Column {
                 Text(
                     text = if (enabled) "ACTIVO" else "APAGADO",
-                    color = if (enabled) colors.accentBright else colors.textMuted,
+                    color = statusColor,
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
@@ -321,7 +318,7 @@ private fun SpatialEffectCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "$amountPercent%",
-                    color = if (enabled) colors.accentBright else colors.textMuted,
+                    color = statusColor,
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,

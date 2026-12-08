@@ -57,6 +57,8 @@ class RetumberoApp : Application(), ImageLoaderFactory {
 
 class AppContainer(application: Application) {
     val gaplessPlaybackFlow = MutableStateFlow(true)
+    val preferFloat32Flow = MutableStateFlow(true)
+    val audioBufferModeFlow = MutableStateFlow(com.example.model.AudioBufferMode.STANDARD)
     val audioSessionIdFlow = MutableStateFlow(0)
     val audioProcessor = RetumberoAudioProcessor()
     val audioEffectsManager = AudioEffectsManager(audioProcessor)

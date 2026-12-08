@@ -75,9 +75,14 @@ class PlaybackController(
     private var speedVal: Float = 1.0f
     private var pitchSemi: Int = 0
     private var preSleepFadeVolume: Float? = null
+    private var playPauseFadeEnabled: Boolean = true
+    private var pauseFadeJob: Job? = null
+    private var volumeSyncJob: Job? = null
+    private var lastSliderTouchMs: Long = 0L
 
     var onTrackStartedCallback: ((Track) -> Unit)? = null
     var onSaveResumeCallback: ((Track, Long, Long) -> Unit)? = null
+    var onSaveQueueSnapshotCallback: ((List<Track>, Track?, Long, Long) -> Unit)? = null
     var onWidgetSyncCallback: ((Track?, Boolean) -> Unit)? = null
 
     companion object {
@@ -122,6 +127,11 @@ class PlaybackController(
             if (isPlaying) {
                 consecutiveErrorSkips = 0
                 _playbackErrorFlow.value = null
+                if (playPauseFadeEnabled) {
+                    audioProcessor.triggerPlayFadeIn(immediateStartZero = false)
+                } else {
+                    audioProcessor.restorePlayPauseGainImmediate()
+                }
                 startProgressLoop()
             } else {
                 audioProcessor.clearSpectrum()
@@ -129,6 +139,7 @@ class PlaybackController(
                     val pos = mediaController?.currentPosition?.coerceAtLeast(0L) ?: _state.value.positionMs
                     val dur = mediaController?.duration?.takeIf { d -> d > 0L } ?: _state.value.durationMs
                     onSaveResumeCallback?.invoke(tr, pos, dur)
+                    onSaveQueueSnapshotCallback?.invoke(activeTracks, tr, pos, dur)
                 }
             }
         }
@@ -216,6 +227,7 @@ class PlaybackController(
         safeVolumeLimitPercent: Int,
         speed: Float,
         pitchSemitones: Int,
+        playPauseFade: Boolean = true,
     ) {
         crossfadeSeconds = crossfadeSec.coerceIn(0, 12)
         gaplessEnabled = gapless
@@ -223,6 +235,10 @@ class PlaybackController(
         gaplessPlaybackFlow.value = gapless
         speedVal = speed.coerceIn(0.5f, 2.0f)
         pitchSemi = pitchSemitones.coerceIn(-6, 6)
+        playPauseFadeEnabled = playPauseFade
+        if (!playPauseFadeEnabled) {
+            audioProcessor.restorePlayPauseGainImmediate()
+        }
         _state.update { it.copy(playbackSpeed = speedVal, pitchSemitones = pitchSemi) }
         mediaController?.let { applySpeedAndPitchToPlayer(it) }
     }
@@ -314,9 +330,15 @@ class PlaybackController(
         }
 
         val items = tracks.map { it.toMediaItem(null) }
+        pauseFadeJob?.cancel()
         controller.setMediaItems(items, safeIndex, startPositionMs.coerceAtLeast(0L))
         controller.prepare()
         applySpeedAndPitchToPlayer(controller)
+        if (playPauseFadeEnabled) {
+            audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
+        } else {
+            audioProcessor.restorePlayPauseGainImmediate()
+        }
         controller.play()
         audioProcessor.setFadeGain(1f)
         _state.update {
@@ -330,8 +352,48 @@ class PlaybackController(
             )
         }
         onTrackStartedCallback?.invoke(tracks[safeIndex])
+        onSaveQueueSnapshotCallback?.invoke(
+            tracks,
+            tracks[safeIndex],
+            startPositionMs.coerceAtLeast(0L),
+            tracks[safeIndex].durationMs,
+        )
         onWidgetSyncCallback?.invoke(tracks[safeIndex], true)
         refreshArtworkForNotification()
+    }
+
+    fun restoreSavedQueue(
+        tracks: List<Track>,
+        targetTrackId: Long?,
+        positionMs: Long,
+        autoPlay: Boolean = true,
+    ) {
+        if (tracks.isEmpty()) return
+        val startIndex = targetTrackId?.let { id ->
+            tracks.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        } ?: 0
+        if (autoPlay) {
+            playTrackList(tracks, startIndex, positionMs.coerceAtLeast(0L))
+        } else {
+            activeTracks = tracks
+            val controller = mediaController ?: run {
+                connect()
+                return
+            }
+            val items = tracks.map { it.toMediaItem(null) }
+            controller.setMediaItems(items, startIndex, positionMs.coerceAtLeast(0L))
+            controller.prepare()
+            _state.update {
+                it.copy(
+                    currentTrack = tracks[startIndex],
+                    queue = tracks,
+                    currentIndex = startIndex,
+                    durationMs = tracks[startIndex].durationMs,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    isPlaying = false,
+                )
+            }
+        }
     }
 
     fun playSingleExternalTrack(track: Track) {
@@ -363,26 +425,53 @@ class PlaybackController(
             return
         }
         if (controller.isPlaying) {
-            controller.pause()
+            pauseWithFade(controller)
         } else {
+            pauseFadeJob?.cancel()
             if (controller.playbackState == Player.STATE_IDLE) {
                 controller.prepare()
             }
+            if (playPauseFadeEnabled) {
+                audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
+            } else {
+                audioProcessor.restorePlayPauseGainImmediate()
+            }
             controller.play()
+        }
+    }
+
+    private fun pauseWithFade(controller: MediaController) {
+        if (!playPauseFadeEnabled) {
+            controller.pause()
+            return
+        }
+        pauseFadeJob?.cancel()
+        audioProcessor.triggerPauseFadeOut()
+        pauseFadeJob = scope.launch {
+            delay(38L)
+            if (controller.isPlaying) {
+                controller.pause()
+            }
         }
     }
 
     fun pauseIfPlaying() {
         val controller = mediaController ?: return
         if (controller.isPlaying) {
-            controller.pause()
+            pauseWithFade(controller)
         }
     }
 
     fun resumeIfPaused() {
         val controller = mediaController ?: return
+        pauseFadeJob?.cancel()
         if (!controller.isPlaying && controller.mediaItemCount > 0) {
             if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+            if (playPauseFadeEnabled) {
+                audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
+            } else {
+                audioProcessor.restorePlayPauseGainImmediate()
+            }
             controller.play()
         }
     }
@@ -390,7 +479,9 @@ class PlaybackController(
     fun next() {
         val controller = mediaController ?: return
         clearAbLoop()
+        pauseFadeJob?.cancel()
         if (controller.hasNextMediaItem()) {
+            if (playPauseFadeEnabled) audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
             controller.seekToNextMediaItem()
             if (!controller.isPlaying) controller.play()
         } else if (activeTracks.isNotEmpty()) {
@@ -401,9 +492,12 @@ class PlaybackController(
     fun previous() {
         val controller = mediaController ?: return
         clearAbLoop()
+        pauseFadeJob?.cancel()
         if (controller.currentPosition > 3500L) {
+            if (playPauseFadeEnabled) audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
             controller.seekTo(0L)
         } else if (controller.hasPreviousMediaItem()) {
+            if (playPauseFadeEnabled) audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
             controller.seekToPreviousMediaItem()
             if (!controller.isPlaying) controller.play()
         } else if (activeTracks.isNotEmpty()) {
@@ -413,8 +507,12 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val controller = mediaController ?: return
-        controller.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (controller.isPlaying && playPauseFadeEnabled) {
+            audioProcessor.triggerPlayFadeIn(immediateStartZero = true)
+        }
+        controller.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
     }
 
     // --- Repetir A–B ---
@@ -464,19 +562,59 @@ class PlaybackController(
     fun setVolumeFraction(fraction: Float) {
         val ceiling = (safeVolumeLimitPct / 100f).coerceIn(0.5f, 1f)
         val clamped = fraction.coerceIn(0f, ceiling)
+        lastSliderTouchMs = System.currentTimeMillis()
         _state.update { it.copy(volumeFraction = clamped) }
+
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val perceptual = sliderFractionToPerceptualStreamFraction(clamped)
-        val targetStep = (perceptual * maxVol).roundToInt().coerceIn(0, maxVol)
-        if (targetStep != lastKnownSystemVolumeStep) {
-            lastKnownSystemVolumeStep = targetStep
-            runCatching {
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+        val currentStep = runCatching {
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }.getOrDefault(lastKnownSystemVolumeStep).coerceIn(0, maxVol)
+        lastKnownSystemVolumeStep = currentStep
+
+        if (perceptual <= 0.002f) {
+            audioProcessor.setDspVolumeGain(0f)
+            volumeSyncJob?.cancel()
+            volumeSyncJob = scope.launch {
+                delay(120L)
+                if (lastKnownSystemVolumeStep != 0) {
+                    lastKnownSystemVolumeStep = 0
+                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0) }
+                }
+            }
+            return
+        }
+
+        val targetStep = (perceptual * maxVol).roundToInt().coerceIn(1, maxVol)
+        val activeStep = if (currentStep == 0) {
+            lastKnownSystemVolumeStep = 1
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0) }
+            1
+        } else {
+            currentStep
+        }
+
+        val stepFraction = activeStep.toFloat() / maxVol.toFloat()
+        val fineDspGain = (perceptual / stepFraction.coerceAtLeast(0.02f)).coerceIn(0.05f, 1.32f)
+        audioProcessor.setDspVolumeGain(fineDspGain)
+
+        // Sincroniza el paso entero de AudioManager al detener/bajar velocidad el dedo para evitar zipper noise
+        volumeSyncJob?.cancel()
+        volumeSyncJob = scope.launch {
+            delay(130L)
+            if (targetStep != lastKnownSystemVolumeStep) {
+                lastKnownSystemVolumeStep = targetStep
+                runCatching {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                }
+                val newBase = (targetStep.toFloat() / maxVol.toFloat()).coerceAtLeast(0.02f)
+                audioProcessor.setDspVolumeGain((perceptual / newBase).coerceIn(0.05f, 1.32f))
             }
         }
     }
 
     fun syncVolumeFromSystem() {
+        audioProcessor.setDspVolumeGain(1.0f)
         _state.update { it.copy(volumeFraction = readSystemVolumeFraction()) }
     }
 
@@ -606,10 +744,13 @@ class PlaybackController(
                             }
                         }
 
+                        val isUserSlidingVol = (volumeSyncJob?.isActive == true) ||
+                            (System.currentTimeMillis() - lastSliderTouchMs < 450L)
                         val currentSysStep = runCatching {
                             audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                         }.getOrDefault(lastKnownSystemVolumeStep)
-                        val updatedVolume = if (currentSysStep != lastKnownSystemVolumeStep) {
+                        val updatedVolume = if (!isUserSlidingVol && currentSysStep != lastKnownSystemVolumeStep) {
+                            audioProcessor.setDspVolumeGain(1.0f)
                             readSystemVolumeFraction()
                         } else {
                             _state.value.volumeFraction
@@ -629,6 +770,7 @@ class PlaybackController(
                     if (tickCount % 25 == 0) {
                         _state.value.currentTrack?.let { tr ->
                             onSaveResumeCallback?.invoke(tr, pos, dur)
+                            onSaveQueueSnapshotCallback?.invoke(activeTracks, tr, pos, dur)
                         }
                     }
 

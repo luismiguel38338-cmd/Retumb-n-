@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.SongCutterResult
 import com.example.model.Track
+import com.example.ui.components.PrimaryActionGlowButton
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
@@ -356,9 +357,9 @@ fun SongCutterScreen(
                     )
                 }
 
-                Button(
+                PrimaryActionGlowButton(
                     onClick = {
-                        val tr = selectedTrack ?: return@Button
+                        val tr = selectedTrack ?: return@PrimaryActionGlowButton
                         isSaving = true
                         statusResult = null
                         scope.launch {
@@ -368,7 +369,6 @@ fun SongCutterScreen(
                         }
                     },
                     enabled = selectedTrack != null && !isSaving,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1.1f)

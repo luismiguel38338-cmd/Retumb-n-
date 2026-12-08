@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -56,15 +57,16 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.PlaybackUiState
 import com.example.model.Track
 import com.example.ui.components.AlbumArtImage
-import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DspCompactMiniPlayer
 import com.example.ui.components.MiniEqualizerBars
-import com.example.ui.components.RetumberoBottomBar
 import com.example.ui.components.formatDurationMs
-import com.example.ui.navigation.RetumberoRoute
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.ObsidianCardGradient
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 private enum class SearchFilterChip(val label: String) {
     ALL("Todas"),
@@ -94,10 +96,11 @@ fun SearchScreen(
     onOpenSongCutter: (Long?) -> Unit,
     onOpenRingtoneMaker: (Long?) -> Unit,
     onEditTrack: (Long) -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val haptics = LocalRetumberoHaptics.current
     var selectedChipName by rememberSaveable { mutableStateOf(SearchFilterChip.ALL.name) }
     val selectedChip = remember(selectedChipName) {
         SearchFilterChip.entries.firstOrNull { it.name == selectedChipName } ?: SearchFilterChip.ALL
@@ -116,7 +119,7 @@ fun SearchScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -157,14 +160,20 @@ fun SearchScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(
-                                onClick = { onSearchQueryChange("") },
+                                onClick = {
+                                    haptics.tap()
+                                    onSearchQueryChange("")
+                                },
                                 modifier = Modifier.testTag("search_clear_button"),
                             ) {
                                 Icon(Icons.Rounded.Clear, contentDescription = "Limpiar búsqueda", tint = colors.textSecondary)
                             }
                         }
                         IconButton(
-                            onClick = onOpenVoiceSearch,
+                            onClick = {
+                                haptics.tap()
+                                onOpenVoiceSearch()
+                            },
                             modifier = Modifier.testTag("search_voice_button"),
                         ) {
                             Icon(Icons.Rounded.Mic, contentDescription = "Buscar por voz", tint = colors.accentBright)
@@ -197,16 +206,26 @@ fun SearchScreen(
                     val chipShape = RoundedCornerShape(50)
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 34.dp)
+                            .heightIn(min = 38.dp)
                             .clip(chipShape)
-                            .background(if (selected) colors.accent else Color(0xFF141418))
+                            .background(
+                                if (selected) {
+                                    Brush.horizontalGradient(listOf(colors.accentBright, colors.accent))
+                                } else {
+                                    ObsidianCardGradient
+                                }
+                            )
                             .border(
                                 1.dp,
-                                if (selected) colors.accentBright else Color(0xFF2A2A32),
+                                if (selected) colors.accentBright else colors.border,
                                 chipShape,
                             )
+                            .retumberoInteractive(
+                                cornerRadius = 24.dp,
+                                pressedScale = 0.96f,
+                                onClick = { selectedChipName = chip.name },
+                            )
                             .testTag("search_chip_${chip.name}")
-                            .clickable { selectedChipName = chip.name }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -263,22 +282,35 @@ fun SearchScreen(
 
                         Row(
                             modifier = Modifier
+                                .animateItem()
                                 .fillMaxWidth()
+                                .shadow(if (isCurrent) 6.dp else 2.dp, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (isCurrent) Color(0xFF1B1012) else Color(0xFF121216))
+                                .background(
+                                    if (isCurrent) {
+                                        Brush.horizontalGradient(listOf(Color(0xFF211013), Color(0xFF141115)))
+                                    } else {
+                                        ObsidianCardGradient
+                                    }
+                                )
                                 .border(
                                     1.dp,
-                                    if (isCurrent) colors.accent.copy(alpha = 0.65f) else Color(0xFF222229),
+                                    if (isCurrent) colors.crimsonBorder else colors.border,
                                     RoundedCornerShape(14.dp),
                                 )
+                                .retumberoInteractive(
+                                    cornerRadius = 14.dp,
+                                    pressedScale = 0.98f,
+                                    onClick = { onPlayTrack(track, displayedTracks) },
+                                )
                                 .testTag("search_track_${track.id}")
-                                .clickable { onPlayTrack(track, displayedTracks) }
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AlbumArtImage(
                                 artUri = track.albumArtUri,
                                 contentDescription = "Portada de ${track.title}",
+                                fallbackTitle = track.title,
                                 cornerRadius = 8.dp,
                                 iconSize = 18.dp,
                                 modifier = Modifier.size(44.dp),
@@ -393,6 +425,7 @@ fun SearchScreen(
                 onToggleFavorite = { onToggleFavorite(playbackState.currentTrack.id) },
                 onBarClick = onOpenPlayer,
                 showPreviousAndLabel = false,
+                artModifier = artModifier,
                 modifier = Modifier.widthIn(max = 620.dp),
             )
         }

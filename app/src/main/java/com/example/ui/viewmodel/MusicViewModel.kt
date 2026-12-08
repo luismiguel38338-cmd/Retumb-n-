@@ -13,6 +13,7 @@ import com.example.audio.ActiveAudioRouteInfo
 import com.example.audio.FloatingMiniPlayerService
 import com.example.audio.PlaybackUiState
 import com.example.audio.ShakeDetectorManager
+import com.example.audio.RetumberoAudioProcessor
 import com.example.audio.SpeakerChannelMode
 import com.example.audio.ToneSaveAction
 import com.example.audio.ToneSaveResult
@@ -34,6 +35,7 @@ import com.example.model.MusicAlarmConfig
 import com.example.model.MusicFolder
 import com.example.model.OutputRouteCategory
 import com.example.model.PlaybackHistoryItem
+import com.example.model.PlaybackResumeSnapshot
 import com.example.model.ResumeProgressItem
 import com.example.model.ReverbType
 import com.example.model.SortOption
@@ -205,6 +207,9 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
     val bassPunchFlow: StateFlow<Float> = audioProcessor.bassPunchFlow
     val bassMeterBars: StateFlow<List<Float>> = audioProcessor.bassMeterBarsFlow
     val liveTelemetry: StateFlow<LiveProcessorTelemetry> = audioProcessor.liveTelemetryFlow
+    val devAudioTelemetry: StateFlow<RetumberoAudioProcessor.AudioEngineDevTelemetry> = audioProcessor.devTelemetryFlow
+    val playbackResumeSnapshot: StateFlow<PlaybackResumeSnapshot?> = prefs.playbackResumeSnapshotFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val dangerousLevelAlert: StateFlow<Boolean> = audioProcessor.dangerousLevelFlow
     val isAlarmRinging: StateFlow<Boolean> = container.musicAlarmScheduler.isRinging
     val isPocketLocked: StateFlow<Boolean> = container.proximityGestureManager.isPocketLocked
@@ -264,6 +269,8 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
     private var shakeManager: ShakeDetectorManager? = null
     private var appContextRef: Context? = null
 
+    private var activeQueueLabel: String = "Biblioteca"
+
     init {
         playback.connect()
 
@@ -275,6 +282,22 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
         }
         playback.onSaveResumeCallback = { track, posMs, durMs ->
             viewModelScope.launch { prefs.saveResumePosition(track.id, posMs, durMs) }
+        }
+        playback.onSaveQueueSnapshotCallback = { queue, track, posMs, durMs ->
+            if (track != null && queue.isNotEmpty()) {
+                viewModelScope.launch {
+                    prefs.savePlaybackResumeSnapshot(
+                        PlaybackResumeSnapshot(
+                            queueTrackIds = queue.map { it.id }.take(250),
+                            currentTrackId = track.id,
+                            positionMs = posMs.coerceAtLeast(0L),
+                            durationMs = durMs.coerceAtLeast(track.durationMs),
+                            queueLabel = activeQueueLabel,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    )
+                }
+            }
         }
 
         // Configurar monitor de salida de audio (Pausa al desconectar + Volumen que se recuerda)
@@ -443,14 +466,50 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
 
     fun updateSearchQuery(query: String) { _searchQuery.value = query }
 
-    fun playTrack(track: Track, list: List<Track> = homeVisibleTracks.value, startPositionMs: Long = 0L) {
+    fun playTrack(
+        track: Track,
+        list: List<Track> = homeVisibleTracks.value,
+        startPositionMs: Long = 0L,
+        queueLabel: String = "Biblioteca",
+    ) {
+        activeQueueLabel = queueLabel
         val targetList = list.ifEmpty { allTracks.value }
         val index = targetList.indexOfFirst { it.id == track.id }.takeIf { it >= 0 } ?: 0
         playback.playTrackList(targetList, index, startPositionMs)
     }
 
-    fun playTracksFromStart(list: List<Track>) {
+    fun playTracksFromStart(list: List<Track>, queueLabel: String = "Lista") {
+        activeQueueLabel = queueLabel
         if (list.isNotEmpty()) playback.playTrackList(list, 0)
+    }
+
+    fun resumeLastPlaybackSnapshot() {
+        val snap = playbackResumeSnapshot.value ?: return
+        val catalog = allTracks.value
+        if (catalog.isEmpty()) return
+        val byId = catalog.associateBy { it.id }
+        val restoredQueue = snap.queueTrackIds.mapNotNull { byId[it] }.ifEmpty { catalog }
+        val targetTrackId = snap.currentTrackId?.takeIf { byId.containsKey(it) }
+            ?: restoredQueue.firstOrNull()?.id
+        activeQueueLabel = snap.queueLabel.ifBlank { "Biblioteca" }
+        playback.restoreSavedQueue(
+            tracks = restoredQueue,
+            targetTrackId = targetTrackId,
+            positionMs = snap.positionMs.coerceAtLeast(0L),
+            autoPlay = true,
+        )
+        flashStereoMessage("REANUDANDO DONDE IBAS")
+    }
+
+    fun refreshLibraryAndAudioState(): String {
+        if (_hasPermission.value) rescanLibrary()
+        syncDspAndPlayback()
+        playback.syncVolumeFromSystem()
+        val tracksCount = allTracks.value.size
+        val dev = devAudioTelemetry.value
+        val summary = "Actualizado · $tracksCount canciones · ${dev.encodingLabel} ${dev.sampleRateHz} Hz"
+        flashStereoMessage("BIBLIOTECA Y MOTOR DSP ACTUALIZADOS")
+        return summary
     }
 
     fun playNextInQueue(track: Track) = playback.playNextInQueue(track)
@@ -795,6 +854,7 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
     }
     fun setPlaybackNotifications(enabled: Boolean) = updateSettings(_settings.value.copy(playbackNotifications = enabled))
     fun setEvenVolumeEnabled(enabled: Boolean) = updateSettings(_settings.value.copy(evenVolumeEnabled = enabled))
+    fun setHapticFeedbackEnabled(enabled: Boolean) = updateSettings(_settings.value.copy(hapticFeedbackEnabled = enabled))
     fun setShakeToChangeEnabled(enabled: Boolean) = updateSettings(_settings.value.copy(shakeToChangeEnabled = enabled))
     fun setShakeSensitivity(sens: Float) = updateSettings(_settings.value.copy(shakeSensitivity = sens.coerceIn(0.2f, 1.0f)))
     fun setSpeedAndPitch(speed: Float, semitones: Int) {
@@ -938,6 +998,8 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
 
     internal fun syncDspAndPlayback() {
         val s = _settings.value
+        container.preferFloat32Flow.value = s.preferFloat32Pcm
+        container.audioBufferModeFlow.value = s.audioBufferMode
         effectsManager.applyStates(_eqState.value, _fxState.value, s, _bassEngineState.value)
         audioProcessor.updateLiveProcessor(_liveProcessorState.value)
         playback.updatePlaybackSettings(
@@ -946,6 +1008,7 @@ class MusicViewModel(val container: AppContainer) : ViewModel() {
             safeVolumeLimitPercent = s.safeVolumeLimitPercent,
             speed = s.playbackSpeed,
             pitchSemitones = s.playbackPitchSemitones,
+            playPauseFade = s.playPauseFadeEnabled,
         )
     }
 

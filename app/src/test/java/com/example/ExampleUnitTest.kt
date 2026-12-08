@@ -9,7 +9,9 @@ import com.example.audio.RetumberoAudioProcessor
 import com.example.audio.classifyHeadsetTapCount
 import com.example.audio.computeRta31AdviceAndCurve
 import com.example.model.AppSettings
+import com.example.model.AudioBufferMode
 import com.example.model.BassEngineState
+import com.example.model.DspPresetShareBundle
 import com.example.model.EQ_FREQUENCIES_HZ
 import com.example.model.EQ_MAX_DB
 import com.example.model.EQ_MIN_DB
@@ -19,6 +21,7 @@ import com.example.model.EQ_PRO_FREQUENCIES_HZ_DOUBLE
 import com.example.model.EqPreset
 import com.example.model.EqualizerState
 import com.example.model.LiveProcessorState
+import com.example.model.PlaybackResumeSnapshot
 import com.example.model.SleepTimerOption
 import com.example.model.SortOption
 import com.example.model.SoundEffectsState
@@ -27,6 +30,8 @@ import com.example.model.computeMiniEqBandsFrom10
 import com.example.model.downsample31To10
 import com.example.model.extract5KnobsFrom10Bands
 import com.example.model.interpolate10To31
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,7 +55,22 @@ class ExampleUnitTest {
         assertEquals(-8f, EQ_MIN_DB, 0.001f)
         assertEquals(8f, EQ_MAX_DB, 0.001f)
 
-        val expectedLabels = listOf("Plano", "Bajo", "Musicólogo", "Bachata", "Dembow", "Personalizado")
+        val expectedLabels = listOf(
+            "Plano",
+            "Bajo",
+            "Musicólogo",
+            "Bachata",
+            "Dembow",
+            "Merengue",
+            "Salsa",
+            "Perico Ripiao",
+            "Reguetón",
+            "Balada",
+            "Rock",
+            "Jazz",
+            "Clásica",
+            "Personalizado",
+        )
         assertEquals(expectedLabels, EqPreset.entries.map { it.label })
 
         EqPreset.entries.forEach { preset ->
@@ -65,7 +85,7 @@ class ExampleUnitTest {
     @Test
     fun bass_engine_defaults_match_reference_capture() {
         val defaults = BassEngineState()
-        assertTrue(defaults.enabled)
+        assertFalse(defaults.enabled)
         assertEquals(100, defaults.intensityPercent)
         assertEquals(45f, defaults.sweepHz, 0.001f)
         assertEquals(50, defaults.widthPercent)
@@ -447,8 +467,7 @@ class ExampleUnitTest {
     fun sort_options_and_sleep_timer_options_cover_all_entries() {
         assertEquals(6, SortOption.entries.size)
         assertEquals(6, SleepTimerOption.entries.size)
-        assertEquals(0, SleepTimerOption.OFF.minutes)
-        assertTrue(SleepTimerOption.MIN_60.minutes == 60)
+        assertEquals(listOf(0, 15, 30, 45, 60, 90), SleepTimerOption.entries.map { it.minutes })
     }
 
     @Test
@@ -596,6 +615,7 @@ class ExampleUnitTest {
         val defaults = AppSettings()
         assertTrue(defaults.autoCoverArtEnabled)
         assertTrue(defaults.speakerProtection)
+        assertTrue(defaults.hapticFeedbackEnabled)
         assertEquals(90, defaults.safeVolumeLimitPercent)
         assertTrue(defaults.smoothEqTransitions)
         assertEquals(10, EqPreset.CUSTOM.gainsDb.size)
@@ -632,7 +652,7 @@ class ExampleUnitTest {
             bassEngine = BassEngineState(enabled = true, intensityPercent = 100, sweepHz = 45f, widthPercent = 50),
         )
 
-        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_1DB).toInt() + 2
+        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_0_3DB).toInt() + 2
         val frames = 2048
         repeat(3) { block ->
             val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -646,7 +666,7 @@ class ExampleUnitTest {
             val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
             while (outBuf.remaining() >= 2) {
                 val mag = abs(outBuf.short.toInt())
-                assertTrue("Salida debe respetar techo brick-wall -1 dBFS ($ceilingPcm), fue $mag", mag <= ceilingPcm)
+                assertTrue("Salida debe respetar techo -0.3 dBFS ($ceilingPcm), fue $mag", mag <= ceilingPcm)
             }
         }
     }
@@ -664,7 +684,7 @@ class ExampleUnitTest {
             bassEngine = BassEngineState(enabled = true, intensityPercent = 100, sweepHz = 45f, widthPercent = 50),
         )
 
-        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_1DB).toInt() + 2
+        val ceilingPcm = (32767.0 * RetumberoAudioProcessor.LIMITER_CEILING_MINUS_0_3DB).toInt() + 2
         val frames = 1024
         val inBuf = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
@@ -677,7 +697,7 @@ class ExampleUnitTest {
         val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
         while (outBuf.remaining() >= 2) {
             val mag = abs(outBuf.short.toInt())
-            assertTrue("Con Volumen Parejo pre-DSP y limitador -1 dBFS nunca debe clipear ($ceilingPcm), fue $mag", mag <= ceilingPcm)
+            assertTrue("Con Volumen Parejo pre-DSP y limitador -0.3 dBFS nunca debe clipear ($ceilingPcm), fue $mag", mag <= ceilingPcm)
         }
     }
 
@@ -722,5 +742,108 @@ class ExampleUnitTest {
             assertEquals("Round-trip falló en $pct%", slider, roundTrip, 0.0005f)
             prev = stream
         }
+    }
+
+    @Test
+    fun float32_pcm_dsp_chain_processes_cleanly_within_minus_0_3db_ceiling() {
+        val processor = RetumberoAudioProcessor()
+        val outFormat = processor.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+        assertEquals(C.ENCODING_PCM_FLOAT, outFormat.encoding)
+        processor.flush()
+        processor.updateSettings(
+            equalizer = EqualizerState(
+                enabled = true,
+                preset = EqPreset.DEMBOW,
+                bandGainsDb = EqPreset.DEMBOW.gainsDb,
+                isProMode = true,
+                proBandGainsDb = List(31) { 8f },
+            ),
+            effects = SoundEffectsState(
+                bassReverbEnabled = true,
+                bassReverbAmountPercent = 80,
+                stereoExpanderEnabled = true,
+                stereoExpanderAmountPercent = 70,
+            ),
+            settings = AppSettings(speakerProtection = true, smoothEqTransitions = false),
+            bassEngine = BassEngineState(enabled = true, intensityPercent = 100, sweepHz = 45f, widthPercent = 50),
+        )
+
+        val frames = 2048
+        val inBuf = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val sample = (0.98 * sin(2.0 * Math.PI * 55.0 * i / 48000.0)).toFloat()
+            inBuf.putFloat(sample)
+            inBuf.putFloat(sample)
+        }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+
+        val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+        var maxSample = 0f
+        while (outBuf.remaining() >= 4) {
+            val v = abs(outBuf.float)
+            assertFalse("La salida Float32 no debe tener NaN", v.isNaN())
+            maxSample = maxOf(maxSample, v)
+        }
+        val ceiling = RetumberoAudioProcessor.LIMITER_CEILING_MINUS_0_3DB.toFloat() + 0.002f
+        assertTrue("PCM Float32 debe respetar techo -0.3 dBFS ($ceiling), fue $maxSample", maxSample <= ceiling)
+        assertTrue(processor.devTelemetryFlow.value.isFloat32Active)
+    }
+
+    @Test
+    fun dsp_volume_gain_ramps_smoothly_without_abrupt_steps() {
+        val processor = RetumberoAudioProcessor()
+        processor.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+        processor.updateSettings(
+            equalizer = EqualizerState(enabled = false),
+            effects = SoundEffectsState(),
+            settings = AppSettings(smoothEqTransitions = true),
+            bassEngine = BassEngineState(enabled = false),
+        )
+        processor.setDspVolumeGain(0.20f)
+
+        val frames = 1024
+        val inBuf = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames * 2) { inBuf.putFloat(0.5f) }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+
+        val outBuf = processor.output.order(ByteOrder.LITTLE_ENDIAN)
+        val samples = mutableListOf<Float>()
+        while (outBuf.remaining() >= 8) {
+            samples.add(outBuf.float)
+            outBuf.float // R
+        }
+        assertTrue("El primer frame no debe saltar bruscamente a 0.1", samples.first() > 0.45f)
+        assertTrue("Al final del bloque (~21 ms) debe haber atenuado progresivamente", samples.last() < samples.first())
+    }
+
+    @Test
+    fun dsp_preset_share_bundle_and_resume_snapshot_serialize_roundtrip() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val bundle = DspPresetShareBundle(
+            profileName = "CarAudio RD",
+            createdAtMs = 123456789L,
+            bassEngine = BassEngineState(enabled = true, intensityPercent = 85, sweepHz = 45f, widthPercent = 50),
+            equalizer = EqualizerState(enabled = true, preset = EqPreset.MERENGUE, bandGainsDb = EqPreset.MERENGUE.gainsDb),
+        )
+        val encoded = json.encodeToString(bundle)
+        val decoded = json.decodeFromString<DspPresetShareBundle>(encoded)
+        assertEquals("CarAudio RD", decoded.profileName)
+        assertEquals(EqPreset.MERENGUE, decoded.equalizer.preset)
+        assertEquals(45f, decoded.bassEngine.sweepHz, 0.001f)
+
+        val snap = PlaybackResumeSnapshot(
+            queueTrackIds = listOf(10L, 20L, 30L),
+            currentTrackId = 20L,
+            positionMs = 45_000L,
+            durationMs = 180_000L,
+            queueLabel = "Bachata Mix",
+        )
+        val snapDecoded = json.decodeFromString<PlaybackResumeSnapshot>(json.encodeToString(snap))
+        assertEquals(20L, snapDecoded.currentTrackId)
+        assertEquals(AudioBufferMode.STANDARD, AppSettings().audioBufferMode)
+        assertTrue(AppSettings().preferFloat32Pcm)
     }
 }

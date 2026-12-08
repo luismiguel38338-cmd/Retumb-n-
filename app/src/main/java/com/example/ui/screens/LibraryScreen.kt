@@ -69,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -80,17 +82,21 @@ import com.example.audio.PlaybackUiState
 import com.example.model.Album
 import com.example.model.Artist
 import com.example.model.GenreSummary
+import com.example.model.PlaybackResumeSnapshot
 import com.example.model.Track
 import com.example.model.UserPlaylist
 import com.example.ui.components.AlbumArtImage
-import com.example.ui.components.BottomNavTab
 import com.example.ui.components.MiniEqualizerBars
-import com.example.ui.components.RetumberoBottomBar
+import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.StaggeredEntranceBox
 import com.example.ui.components.formatDurationMs
-import com.example.ui.navigation.RetumberoRoute
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.ObsidianCardGradient
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 private enum class LibraryHubSection {
     PLAYLISTS,
@@ -149,10 +155,13 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onOpenToolsHub: () -> Unit,
     onRescanLibrary: () -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    resumeSnapshot: PlaybackResumeSnapshot? = null,
+    onResumeLastPlayback: () -> Unit = {},
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val haptics = LocalRetumberoHaptics.current
 
     var activeSectionName by rememberSaveable {
         mutableStateOf<String?>(if (focusSearchOnStart) LibraryHubSection.SONGS.name else null)
@@ -200,7 +209,7 @@ fun LibraryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("library_screen"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -219,7 +228,10 @@ fun LibraryScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     IconButton(
-                        onClick = onRescanLibrary,
+                        onClick = {
+                            haptics.tap()
+                            onRescanLibrary()
+                        },
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .testTag("library_rescan_button"),
@@ -241,7 +253,10 @@ fun LibraryScreen(
                     )
 
                     IconButton(
-                        onClick = onOpenToolsHub,
+                        onClick = {
+                            haptics.tap()
+                            onOpenToolsHub()
+                        },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .testTag("library_tools_button"),
@@ -289,7 +304,12 @@ fun LibraryScreen(
                     }
                 }
 
-                // Las 6 tarjetas exactas de PDF pág. 4
+                // Las 6 tarjetas exactas de PDF pág. 4 + tarjeta rápida «SEGUIR DONDE IBAS»
+                val resumeTrack = remember(resumeSnapshot, allTracks) {
+                    val targetId = resumeSnapshot?.currentTrackId ?: return@remember null
+                    allTracks.firstOrNull { it.id == targetId }
+                }
+
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -297,56 +317,141 @@ fun LibraryScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    LibraryHubCard(
-                        title = "REPRODUCIR TODO",
-                        subtitle = "${allTracks.size} canciones",
-                        icon = Icons.Rounded.PlayArrow,
-                        highlighted = true,
-                        testTag = "hub_card_play_all",
-                        onClick = {
-                            if (allTracks.isNotEmpty()) {
-                                onPlayAllShuffled(allTracks)
-                                onOpenPlayer()
-                            } else if (!hasAudioPermission) {
-                                onRequestAudioPermission()
+                    if (resumeTrack != null && resumeSnapshot != null) {
+                        val resumeShape = RoundedCornerShape(18.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .shadow(4.dp, resumeShape)
+                                .clip(resumeShape)
+                                .background(ObsidianCardGradient)
+                                .border(1.dp, colors.accent.copy(alpha = 0.6f), resumeShape)
+                                .retumberoInteractive(
+                                    cornerRadius = 18.dp,
+                                    pressedScale = 0.985f,
+                                    onClick = {
+                                        onResumeLastPlayback()
+                                        onOpenPlayer()
+                                    },
+                                )
+                                .testTag("library_resume_where_you_left")
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AlbumArtImage(
+                                artUri = resumeTrack.albumArtUri,
+                                contentDescription = resumeTrack.title,
+                                fallbackTitle = resumeTrack.title,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SEGUIR DONDE IBAS · ${resumeSnapshot.queueLabel.uppercase()}",
+                                    color = colors.accentBright,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = resumeTrack.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${resumeTrack.artist} · ${formatDurationMs(resumeSnapshot.positionMs)} / ${formatDurationMs(resumeTrack.durationMs)}",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                        },
-                    )
-                    LibraryHubCard(
-                        title = "LISTAS",
-                        subtitle = "${playlists.size} listas",
-                        icon = Icons.AutoMirrored.Rounded.List,
-                        testTag = "hub_card_playlists",
-                        onClick = { activeSectionName = LibraryHubSection.PLAYLISTS.name },
-                    )
-                    LibraryHubCard(
-                        title = "CANCIONES",
-                        subtitle = "${allTracks.size} canciones",
-                        icon = Icons.Rounded.MusicNote,
-                        testTag = "hub_card_songs",
-                        onClick = { activeSectionName = LibraryHubSection.SONGS.name },
-                    )
-                    LibraryHubCard(
-                        title = "ARTISTAS",
-                        subtitle = "${artists.size} artistas",
-                        icon = Icons.Rounded.Headset,
-                        testTag = "hub_card_artists",
-                        onClick = { activeSectionName = LibraryHubSection.ARTISTS.name },
-                    )
-                    LibraryHubCard(
-                        title = "ÁLBUMES",
-                        subtitle = "${albums.size} álbumes",
-                        icon = Icons.Rounded.Album,
-                        testTag = "hub_card_albums",
-                        onClick = { activeSectionName = LibraryHubSection.ALBUMS.name },
-                    )
-                    LibraryHubCard(
-                        title = "ALTA RESOLUCIÓN",
-                        subtitle = "${highResTracks.size} canciones",
-                        icon = Icons.Rounded.Hd,
-                        testTag = "hub_card_hires",
-                        onClick = { activeSectionName = LibraryHubSection.HIGH_RES.name },
-                    )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.accent)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = "REANUDAR",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    StaggeredEntranceBox(index = 0) {
+                        LibraryHubCard(
+                            title = "REPRODUCIR TODO",
+                            subtitle = "${allTracks.size} canciones",
+                            icon = Icons.Rounded.PlayArrow,
+                            highlighted = true,
+                            testTag = "hub_card_play_all",
+                            onClick = {
+                                if (allTracks.isNotEmpty()) {
+                                    onPlayAllShuffled(allTracks)
+                                    onOpenPlayer()
+                                } else if (!hasAudioPermission) {
+                                    onRequestAudioPermission()
+                                }
+                            },
+                        )
+                    }
+                    StaggeredEntranceBox(index = 1) {
+                        LibraryHubCard(
+                            title = "LISTAS",
+                            subtitle = "${playlists.size} listas",
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            testTag = "hub_card_playlists",
+                            onClick = { activeSectionName = LibraryHubSection.PLAYLISTS.name },
+                        )
+                    }
+                    StaggeredEntranceBox(index = 2) {
+                        LibraryHubCard(
+                            title = "CANCIONES",
+                            subtitle = "${allTracks.size} canciones",
+                            icon = Icons.Rounded.MusicNote,
+                            testTag = "hub_card_songs",
+                            onClick = { activeSectionName = LibraryHubSection.SONGS.name },
+                        )
+                    }
+                    StaggeredEntranceBox(index = 3) {
+                        LibraryHubCard(
+                            title = "ARTISTAS",
+                            subtitle = "${artists.size} artistas",
+                            icon = Icons.Rounded.Headset,
+                            testTag = "hub_card_artists",
+                            onClick = { activeSectionName = LibraryHubSection.ARTISTS.name },
+                        )
+                    }
+                    StaggeredEntranceBox(index = 4) {
+                        LibraryHubCard(
+                            title = "ÁLBUMES",
+                            subtitle = "${albums.size} álbumes",
+                            icon = Icons.Rounded.Album,
+                            testTag = "hub_card_albums",
+                            onClick = { activeSectionName = LibraryHubSection.ALBUMS.name },
+                        )
+                    }
+                    StaggeredEntranceBox(index = 5) {
+                        LibraryHubCard(
+                            title = "ALTA RESOLUCIÓN",
+                            subtitle = "${highResTracks.size} canciones",
+                            icon = Icons.Rounded.Hd,
+                            testTag = "hub_card_hires",
+                            onClick = { activeSectionName = LibraryHubSection.HIGH_RES.name },
+                        )
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
                 }
             } else {
@@ -440,6 +545,7 @@ fun LibraryScreen(
                                             onEditTrack = { onEditTrack(track.id) },
                                             onShareTrack = { onShareTrack(track.id) },
                                             onShowDetails = { detailsTrack = track },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                 }
@@ -471,6 +577,7 @@ fun LibraryScreen(
                                             onEditTrack = { onEditTrack(track.id) },
                                             onShareTrack = { onShareTrack(track.id) },
                                             onShowDetails = { detailsTrack = track },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                 }
@@ -520,6 +627,7 @@ fun LibraryScreen(
                                                 selectedAlbumId = album.id
                                                 selectedAlbumTitle = album.title
                                             },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                 }
@@ -564,6 +672,7 @@ fun LibraryScreen(
                                             artUri = artist.sampleArtUri,
                                             fallbackIcon = Icons.Rounded.Headset,
                                             onClick = { selectedArtistName = artist.name },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                 }
@@ -650,6 +759,7 @@ fun LibraryScreen(
                                             icon = Icons.AutoMirrored.Rounded.QueueMusic,
                                             onClick = { selectedPlaylistId = pl.id },
                                             onDelete = { onDeletePlaylist(pl.id) },
+                                            modifier = Modifier.animateItem(),
                                         )
                                     }
                                 }
@@ -660,6 +770,19 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+
+        if (playbackState.currentTrack != null) {
+            MiniPlayerBar(
+                track = playbackState.currentTrack,
+                isPlaying = playbackState.isPlaying,
+                positionMs = playbackState.positionMs,
+                durationMs = playbackState.durationMs,
+                onPlayPauseClick = onPlayPauseClick,
+                onBarClick = onOpenPlayer,
+                artModifier = artModifier,
+                modifier = Modifier.widthIn(max = 620.dp),
+            )
         }
     }
 
@@ -778,15 +901,25 @@ private fun LibraryHubCard(
 ) {
     val colors = LocalRetumberoColors.current
     val shape = RoundedCornerShape(18.dp)
-    val borderColor = if (highlighted) Color(0xFF6B1515) else Color(0xFF1F1F24)
+    val borderColor = if (highlighted) colors.crimsonBorder else colors.border
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = if (highlighted) 8.dp else 4.dp,
+                shape = shape,
+                ambientColor = if (highlighted) colors.accent.copy(alpha = 0.25f) else Color.Black,
+                spotColor = if (highlighted) colors.accent.copy(alpha = 0.25f) else Color.Black,
+            )
             .clip(shape)
-            .background(Color(0xFF121215))
+            .background(ObsidianCardGradient)
             .border(1.dp, borderColor, shape)
-            .clickable(onClick = onClick)
+            .retumberoInteractive(
+                cornerRadius = 18.dp,
+                pressedScale = 0.96f,
+                onClick = onClick,
+            )
             .testTag(testTag)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -794,8 +927,11 @@ private fun LibraryHubCard(
         Box(
             modifier = Modifier
                 .size(44.dp)
+                .shadow(4.dp, CircleShape)
                 .clip(CircleShape)
-                .background(colors.accent),
+                .background(
+                    Brush.linearGradient(listOf(colors.accentBright, colors.accentDeep))
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -859,17 +995,31 @@ private fun LibraryTrackRow(
     onShareTrack: () -> Unit,
     onShowDetails: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
     var menuOpen by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (isActive) colors.accent.copy(alpha = 0.16f) else Color(0xFF0E0E11))
-            .clickable(onClick = onPlayClick)
+            .background(
+                if (isActive) {
+                    Brush.horizontalGradient(listOf(Color(0xFF211013), Color(0xFF141013)))
+                } else {
+                    Brush.horizontalGradient(listOf(Color(0xFF101014), Color(0xFF0C0C10)))
+                }
+            )
+            .then(
+                if (isActive) Modifier.border(0.9.dp, colors.crimsonBorder, shape) else Modifier
+            )
+            .retumberoInteractive(
+                cornerRadius = 12.dp,
+                pressedScale = 0.98f,
+                onClick = onPlayClick,
+            )
             .testTag("library_track_${track.id}")
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -877,6 +1027,7 @@ private fun LibraryTrackRow(
         AlbumArtImage(
             artUri = track.albumArtUri,
             contentDescription = "Portada de ${track.title}",
+            fallbackTitle = track.title,
             cornerRadius = 8.dp,
             iconSize = 20.dp,
             modifier = Modifier.size(46.dp),
@@ -955,21 +1106,32 @@ private fun CollectionRowCard(
     artUri: android.net.Uri?,
     fallbackIcon: ImageVector,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
     val shape = RoundedCornerShape(14.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .shadow(2.dp, shape)
             .clip(shape)
-            .background(Color(0xFF121215))
-            .border(1.dp, Color(0xFF1F1F24), shape)
-            .clickable(onClick = onClick)
+            .background(ObsidianCardGradient)
+            .border(1.dp, colors.border, shape)
+            .retumberoInteractive(
+                cornerRadius = 14.dp,
+                pressedScale = 0.98f,
+                onClick = onClick,
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (artUri != null) {
-            AlbumArtImage(artUri = artUri, contentDescription = title, modifier = Modifier.size(50.dp))
+            AlbumArtImage(
+                artUri = artUri,
+                contentDescription = title,
+                fallbackTitle = title,
+                modifier = Modifier.size(50.dp),
+            )
         } else {
             Box(
                 modifier = Modifier
@@ -1055,6 +1217,7 @@ private fun SubTrackDrillList(
                     onShareTrack = { onShareTrack(track) },
                     onShowDetails = { onShowDetails(track) },
                     onRemoveFromPlaylist = onRemoveFromPlaylist?.let { fn -> { fn(track) } },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -1068,16 +1231,22 @@ private fun PlaylistRowCard(
     icon: ImageVector,
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
     val shape = RoundedCornerShape(14.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .shadow(2.dp, shape)
             .clip(shape)
-            .background(Color(0xFF121215))
-            .border(1.dp, Color(0xFF1F1F24), shape)
-            .clickable(onClick = onClick)
+            .background(ObsidianCardGradient)
+            .border(1.dp, colors.border, shape)
+            .retumberoInteractive(
+                cornerRadius = 14.dp,
+                pressedScale = 0.98f,
+                onClick = onClick,
+            )
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

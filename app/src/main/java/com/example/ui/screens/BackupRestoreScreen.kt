@@ -28,13 +28,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.LocalRetumberoColors
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +71,8 @@ fun BackupRestoreScreen(
     lastBackupMs: Long,
     onExportBackup: (Context, Uri, onResult: (Boolean) -> Unit) -> Unit,
     onImportBackup: (Context, Uri, onResult: (Boolean) -> Unit) -> Unit,
+    onShareDspViaIntent: (Context, String, Boolean, (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onImportDspFromUri: (Context, Uri, (Boolean, String?) -> Unit) -> Unit = { _, _, _ -> },
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -74,6 +80,7 @@ fun BackupRestoreScreen(
     val colors = LocalRetumberoColors.current
     val context = LocalContext.current
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var dspProfileName by remember { mutableStateOf("Mi ajuste Chipeo RD") }
 
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale("es", "DO")) }
 
@@ -103,12 +110,25 @@ fun BackupRestoreScreen(
         },
     )
 
+    val importDspLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                onImportDspFromUri(context, uri) { ok, name ->
+                    statusMsg = if (ok) {
+                        "Ajuste DSP «${name ?: "importado"}» aplicado en vivo."
+                    } else {
+                        "El archivo seleccionado no contiene un ajuste DSP válido."
+                    }
+                }
+            }
+        },
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(listOf(Color(0xFF171313), colors.background, colors.background))
-            )
+            .background(retumberoScreenBackgroundBrush())
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -262,8 +282,91 @@ fun BackupRestoreScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.accent.copy(alpha = 0.45f), cardShape)
+                    .padding(18.dp),
+            ) {
+                Text(
+                    text = "Compartir mis ajustes DSP",
+                    color = colors.textPrimary,
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Envía tu curva EQ, Motor de Bajo y efectos espaciales en un archivo .json por WhatsApp o cualquier app",
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = dspProfileName,
+                    onValueChange = { dspProfileName = it },
+                    singleLine = true,
+                    label = { Text("Nombre de tu ajuste", fontSize = 12.sp) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accentBright,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                        focusedLabelColor = colors.accentBright,
+                        unfocusedLabelColor = colors.textSecondary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        onShareDspViaIntent(context, dspProfileName, true) { _, msg ->
+                            statusMsg = msg
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("backup_share_dsp_whatsapp"),
+                ) {
+                    Icon(Icons.Rounded.Share, null, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("COMPARTIR POR WHATSAPP", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onShareDspViaIntent(context, dspProfileName, false) { _, msg ->
+                                statusMsg = msg
+                            }
+                        },
+                        border = BorderStroke(1.dp, colors.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(44.dp).testTag("backup_share_dsp_json"),
+                    ) {
+                        Text("Compartir .json", color = colors.accentBright, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importDspLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        border = BorderStroke(1.dp, colors.border),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(44.dp).testTag("backup_import_dsp_json"),
+                    ) {
+                        Icon(Icons.Rounded.FileOpen, null, tint = colors.textPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Importar DSP", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                }
+            }
+
             statusMsg?.let { msg ->
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = msg,
                     color = colors.accentBright,
@@ -271,6 +374,7 @@ fun BackupRestoreScreen(
                     fontSize = 13.5.sp,
                 )
             }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

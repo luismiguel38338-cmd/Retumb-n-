@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,7 +36,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -64,9 +69,13 @@ import androidx.compose.ui.unit.sp
 import com.example.model.LiveProcessorTelemetry
 import com.example.model.Track
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.LocalRetumberoMotion
 import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -106,9 +115,31 @@ fun CrystalRotaryKnob(
     enabled: Boolean = true,
     testTag: String? = null,
 ) {
-    val currentVal by rememberUpdatedState(valueFraction.coerceIn(0f, 1f))
+    val haptics = LocalRetumberoHaptics.current
+    val motion = LocalRetumberoMotion.current
+    val scope = rememberCoroutineScope()
+    val clampedVal = valueFraction.coerceIn(0f, 1f)
+    val currentVal by rememberUpdatedState(clampedVal)
     val currentCallback by rememberUpdatedState(onValueFractionChange)
     var lastAngle by remember { mutableFloatStateOf(0f) }
+    var lastVelocity by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val displayAnim = remember { Animatable(clampedVal) }
+
+    LaunchedEffect(clampedVal, isDragging) {
+        if (isDragging || motion.durationScale == 0f) {
+            displayAnim.snapTo(clampedVal)
+        } else if (abs(displayAnim.value - clampedVal) > 0.002f) {
+            displayAnim.animateTo(
+                targetValue = clampedVal,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+
     val sizePx = with(LocalDensity.current) { knobSize.toPx() }
 
     Column(
@@ -125,33 +156,59 @@ fun CrystalRotaryKnob(
                     val center = Offset(sizePx / 2f, sizePx / 2f)
                     detectDragGestures(
                         onDragStart = { startOffset ->
+                            isDragging = true
+                            lastVelocity = 0f
                             lastAngle = atan2(startOffset.y - center.y, startOffset.x - center.x)
+                            haptics.detent()
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             val dx = change.position.x - center.x
                             val dy = change.position.y - center.y
                             val distSq = dx * dx + dy * dy
-                            // Si se arrastra en arco o vertical, responde de inmediato con fluidez
                             val verticalDelta = (-dragAmount.y + dragAmount.x * 0.35f) / (sizePx * 1.65f)
-                            if (distSq > (sizePx * 0.24f) * (sizePx * 0.24f)) {
+                            val deltaStep = if (distSq > (sizePx * 0.24f) * (sizePx * 0.24f)) {
                                 val newAngle = atan2(dy, dx)
                                 var delta = newAngle - lastAngle
                                 if (delta > PI) delta -= (2f * PI.toFloat())
                                 if (delta < -PI) delta += (2f * PI.toFloat())
                                 lastAngle = newAngle
                                 val circularStep = delta / (1.5f * PI.toFloat())
-                                val blended = if (kotlin.math.abs(circularStep) < 0.25f) circularStep else verticalDelta
-                                currentCallback((currentVal + blended).coerceIn(0f, 1f))
+                                if (abs(circularStep) < 0.25f) circularStep else verticalDelta
                             } else {
-                                currentCallback((currentVal + verticalDelta).coerceIn(0f, 1f))
+                                verticalDelta
+                            }
+                            lastVelocity = deltaStep.coerceIn(-0.08f, 0.08f)
+                            val prev = currentVal
+                            val next = (prev + deltaStep).coerceIn(0f, 1f)
+                            if ((prev > 0f && next == 0f) || (prev < 1f && next == 1f) || (bipolarCenter && ((prev < 0.5f && next >= 0.5f) || (prev > 0.5f && next <= 0.5f)))) {
+                                haptics.detent()
+                            }
+                            scope.launch { displayAnim.snapTo(next) }
+                            currentCallback(next)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            val coast = (currentVal + lastVelocity * 0.42f).coerceIn(0f, 1f)
+                            currentCallback(coast)
+                            scope.launch {
+                                if (motion.durationScale > 0f) {
+                                    displayAnim.animateTo(
+                                        coast,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                    )
+                                } else {
+                                    displayAnim.snapTo(coast)
+                                }
                             }
                         },
+                        onDragCancel = { isDragging = false },
                     )
                 },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val shownVal = displayAnim.value.coerceIn(0f, 1f)
                 val r = size.minDimension / 2f
                 val center = Offset(r, r)
                 val strokeW = 3.2.dp.toPx()
@@ -165,7 +222,7 @@ fun CrystalRotaryKnob(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            activeColor.copy(alpha = if (enabled) 0.24f else 0.06f),
+                            activeColor.copy(alpha = if (enabled) (0.24f + if (isDragging) 0.12f else 0f) else 0.06f),
                             Color.Transparent,
                         ),
                         center = center,
@@ -189,8 +246,8 @@ fun CrystalRotaryKnob(
                 // Arco activo (desde el extremo izquierdo o desde el centro en EQ ±12 dB)
                 if (bipolarCenter) {
                     val centerDeg = startDeg + sweepTotal * 0.5f
-                    val deltaSweep = (currentVal - 0.5f) * sweepTotal
-                    if (kotlin.math.abs(deltaSweep) > 0.5f) {
+                    val deltaSweep = (shownVal - 0.5f) * sweepTotal
+                    if (abs(deltaSweep) > 0.5f) {
                         drawArc(
                             color = activeColor,
                             startAngle = centerDeg,
@@ -202,7 +259,7 @@ fun CrystalRotaryKnob(
                         )
                     }
                 } else {
-                    val activeSweep = sweepTotal * currentVal
+                    val activeSweep = sweepTotal * shownVal
                     if (activeSweep > 0.5f) {
                         drawArc(
                             color = activeColor,
@@ -228,14 +285,14 @@ fun CrystalRotaryKnob(
                     center = center,
                 )
                 drawCircle(
-                    color = activeColor.copy(alpha = 0.45f),
+                    color = activeColor.copy(alpha = if (isDragging) 0.78f else 0.45f),
                     radius = dialR,
                     center = center,
                     style = Stroke(width = 1.2.dp.toPx()),
                 )
 
                 // Aguja luminosa
-                val ptrDeg = startDeg + sweepTotal * currentVal
+                val ptrDeg = startDeg + sweepTotal * shownVal
                 val ptrRad = ptrDeg * (PI / 180.0)
                 drawLine(
                     color = activeColor,

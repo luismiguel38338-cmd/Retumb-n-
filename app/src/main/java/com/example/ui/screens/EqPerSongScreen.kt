@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.Track
 import com.example.ui.components.EqCurveCanvas
+import com.example.ui.components.PrimaryActionGlowButton
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
 import com.example.ui.theme.SpaceGroteskFamily
@@ -204,13 +205,12 @@ fun EqPerSongScreen(
                         EqCurveCanvas(bandGainsDb = currentEqGainsDb, enabled = true)
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Button(
+                    PrimaryActionGlowButton(
                         onClick = { onSaveCurrentForTrack(currentTrack.id) },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(46.dp)
                             .testTag("per_song_save_current_button"),
                     ) {
                         Icon(Icons.Rounded.BookmarkAdd, null, tint = Color.White, modifier = Modifier.size(18.dp))

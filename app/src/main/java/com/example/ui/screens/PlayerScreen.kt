@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,9 +38,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Repeat
@@ -68,7 +67,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -83,14 +81,17 @@ import com.example.audio.PlaybackUiState
 import com.example.model.RepeatModeState
 import com.example.model.UserPlaylist
 import com.example.ui.components.AlbumArtImage
-import com.example.ui.components.BottomNavTab
-import com.example.ui.components.RetumberoBottomBar
+import com.example.ui.components.AnimatedPlayPauseMorphButton
 import com.example.ui.components.RetumbonLogo
 import com.example.ui.components.formatDurationMs
-import com.example.ui.navigation.RetumberoRoute
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.LocalRetumberoMotion
+import com.example.ui.theme.ObsidianCardGradient
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.retumberoScreenBackgroundBrush
 
 /**
  * Pantalla 3 (PDF pág. 5): REPRODUCTOR (INICIO).
@@ -137,10 +138,12 @@ fun PlayerScreen(
     onNavigateAbRepeat: () -> Unit,
     onNavigateVocalRemover: () -> Unit,
     onNavigateSongCutter: (Long?) -> Unit,
-    onNavigateTab: (RetumberoRoute) -> Unit,
+    artModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val motion = LocalRetumberoMotion.current
+    val haptics = LocalRetumberoHaptics.current
     val track = playbackState.currentTrack
 
     var menuExpanded by remember { mutableStateOf(false) }
@@ -156,18 +159,26 @@ fun PlayerScreen(
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
 
+    val favTint by animateColorAsState(
+        targetValue = if (isFavorite) colors.accentBright else colors.textMuted,
+        animationSpec = tween(durationMillis = motion.duration(180)),
+        label = "player_fav_tint",
+    )
+    val shuffleTint by animateColorAsState(
+        targetValue = if (playbackState.shuffleEnabled) colors.accentBright else colors.textSecondary,
+        animationSpec = tween(durationMillis = motion.duration(180)),
+        label = "player_shuffle_tint",
+    )
+    val repeatTint by animateColorAsState(
+        targetValue = if (playbackState.repeatMode != RepeatModeState.OFF) colors.accentBright else colors.textSecondary,
+        animationSpec = tween(durationMillis = motion.duration(180)),
+        label = "player_repeat_tint",
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF0A0A0C),
-                        Color.Black,
-                        Color.Black,
-                    )
-                )
-            )
+            .background(retumberoScreenBackgroundBrush(hero = true))
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("player_screen"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -205,7 +216,10 @@ fun PlayerScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onNavigateFolders,
+                        onClick = {
+                            haptics.tap()
+                            onNavigateFolders()
+                        },
                         modifier = Modifier.testTag("player_folders_button"),
                     ) {
                         Icon(
@@ -217,7 +231,10 @@ fun PlayerScreen(
 
                     Box {
                         IconButton(
-                            onClick = { menuExpanded = true },
+                            onClick = {
+                                haptics.tap()
+                                menuExpanded = true
+                            },
                             modifier = Modifier.testTag("player_more_button"),
                         ) {
                             Icon(
@@ -449,9 +466,10 @@ fun PlayerScreen(
                     AlbumArtImage(
                         artUri = track?.albumArtUri,
                         contentDescription = "Portada de ${track?.title ?: "canción"}",
+                        fallbackTitle = track?.title,
                         cornerRadius = 18.dp,
                         iconSize = 80.dp,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = artModifier.fillMaxSize(),
                     )
                 }
             }
@@ -488,7 +506,10 @@ fun PlayerScreen(
                 }
 
                 IconButton(
-                    onClick = onToggleFavorite,
+                    onClick = {
+                        haptics.toggle()
+                        onToggleFavorite()
+                    },
                     enabled = track != null,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -497,7 +518,7 @@ fun PlayerScreen(
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Favorito",
-                        tint = if (isFavorite) colors.accentBright else colors.textMuted,
+                        tint = favTint,
                     )
                 }
             }
@@ -555,19 +576,25 @@ fun PlayerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
-                    onClick = onToggleShuffle,
+                    onClick = {
+                        haptics.toggle()
+                        onToggleShuffle()
+                    },
                     modifier = Modifier.testTag("player_btn_shuffle"),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shuffle,
                         contentDescription = "Aleatorio",
-                        tint = if (playbackState.shuffleEnabled) colors.accentBright else colors.textSecondary,
+                        tint = shuffleTint,
                         modifier = Modifier.size(24.dp),
                     )
                 }
 
                 IconButton(
-                    onClick = onPreviousClick,
+                    onClick = {
+                        haptics.tap()
+                        onPreviousClick()
+                    },
                     modifier = Modifier.testTag("player_btn_previous"),
                 ) {
                     Icon(
@@ -578,25 +605,21 @@ fun PlayerScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(66.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent)
-                        .testTag("player_btn_play_pause")
-                        .clickable(onClick = onPlayPauseClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp),
-                    )
-                }
+                AnimatedPlayPauseMorphButton(
+                    isPlaying = playbackState.isPlaying,
+                    onClick = onPlayPauseClick,
+                    size = 66.dp,
+                    iconSize = 34.dp,
+                    filledCircle = true,
+                    iconTint = Color.White,
+                    modifier = Modifier.testTag("player_btn_play_pause"),
+                )
 
                 IconButton(
-                    onClick = onNextClick,
+                    onClick = {
+                        haptics.tap()
+                        onNextClick()
+                    },
                     modifier = Modifier.testTag("player_btn_next"),
                 ) {
                     Icon(
@@ -608,7 +631,10 @@ fun PlayerScreen(
                 }
 
                 IconButton(
-                    onClick = onCycleRepeat,
+                    onClick = {
+                        haptics.toggle()
+                        onCycleRepeat()
+                    },
                     modifier = Modifier.testTag("player_btn_repeat"),
                 ) {
                     Icon(
@@ -618,11 +644,7 @@ fun PlayerScreen(
                             Icons.Rounded.Repeat
                         },
                         contentDescription = "Repetir",
-                        tint = if (playbackState.repeatMode != RepeatModeState.OFF) {
-                            colors.accentBright
-                        } else {
-                            colors.textSecondary
-                        },
+                        tint = repeatTint,
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -701,10 +723,15 @@ private fun PlayerDspShortcutButton(
     Row(
         modifier = modifier
             .height(48.dp)
+            .shadow(4.dp, shape)
             .clip(shape)
-            .background(Color(0xFF141418))
-            .border(1.dp, Color(0xFF282830), shape)
-            .clickable(onClick = onClick)
+            .background(ObsidianCardGradient)
+            .border(1.dp, colors.border, shape)
+            .retumberoInteractive(
+                cornerRadius = 24.dp,
+                pressedScale = 0.96f,
+                onClick = onClick,
+            )
             .testTag(testTag)
             .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,

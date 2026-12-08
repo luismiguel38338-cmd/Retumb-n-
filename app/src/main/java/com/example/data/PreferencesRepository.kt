@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppSettings
+import com.example.model.AudioBufferMode
 import com.example.model.BassEngineState
+import com.example.model.DspPresetShareBundle
 import com.example.model.EQ_MAX_DB
 import com.example.model.EQ_MIN_DB
 import com.example.model.EQ_PRO_FREQUENCIES_HZ
@@ -20,6 +22,7 @@ import com.example.model.EqualizerState
 import com.example.model.LiveProcessorState
 import com.example.model.MusicAlarmConfig
 import com.example.model.PlaybackHistoryItem
+import com.example.model.PlaybackResumeSnapshot
 import com.example.model.ResumeProgressItem
 import com.example.model.RetumberoBackupBundle
 import com.example.model.ReverbType
@@ -114,6 +117,7 @@ class PreferencesRepository(private val context: Context) {
         val SET_HEADSET_MULTITAP = booleanPreferencesKey("set_headset_multitap")
         val SET_POCKET_MODE = booleanPreferencesKey("set_pocket_mode")
         val SET_AUTO_COVER_ART = booleanPreferencesKey("set_auto_cover_art")
+        val SET_HAPTIC_FEEDBACK = booleanPreferencesKey("set_haptic_feedback")
 
         val FAVORITE_IDS = stringPreferencesKey("favorite_ids")
         val PLAYLISTS_JSON = stringPreferencesKey("playlists_json")
@@ -153,6 +157,16 @@ class PreferencesRepository(private val context: Context) {
         val LIVE_SWEEP_HZ = floatPreferencesKey("live_proc_sweep_hz")
         val LIVE_WIDE_PCT = intPreferencesKey("live_proc_wide_pct")
         val LIVE_RESTORER_LEVEL = intPreferencesKey("live_proc_restorer_level")
+
+        // Prompt 6 — Apariencia, Opciones de desarrollador y Reanudar cola
+        val SET_MINIMALIST_STYLE = booleanPreferencesKey("set_minimalist_style")
+        val SET_CUSTOM_BG_PATH = stringPreferencesKey("set_custom_bg_path")
+        val SET_CUSTOM_BG_OPACITY = floatPreferencesKey("set_custom_bg_opacity")
+        val SET_PREFER_FLOAT32 = booleanPreferencesKey("set_prefer_float32")
+        val SET_AUDIO_BUFFER_MODE = stringPreferencesKey("set_audio_buffer_mode")
+        val SET_SHOW_DEV_AUDIO_HUD = booleanPreferencesKey("set_show_dev_audio_hud")
+        val SET_PLAY_PAUSE_FADE = booleanPreferencesKey("set_play_pause_fade")
+        val PLAYBACK_RESUME_SNAPSHOT_JSON = stringPreferencesKey("playback_resume_snapshot_json")
     }
 
     val tutorialSeenFlow: Flow<Boolean> = context.retumberoDataStore.data.map { prefs ->
@@ -211,7 +225,7 @@ class PreferencesRepository(private val context: Context) {
 
     val bassEngineStateFlow: Flow<BassEngineState> = context.retumberoDataStore.data.map { prefs ->
         BassEngineState(
-            enabled = prefs[Keys.BASS_ENGINE_ENABLED] ?: true,
+            enabled = prefs[Keys.BASS_ENGINE_ENABLED] ?: false,
             intensityPercent = (prefs[Keys.BASS_ENGINE_INTENSITY] ?: 100).coerceIn(0, 100),
             sweepHz = (prefs[Keys.BASS_ENGINE_SWEEP_HZ] ?: 45f).coerceIn(35f, 80f),
             widthPercent = (prefs[Keys.BASS_ENGINE_WIDTH] ?: 50).coerceIn(0, 100),
@@ -265,6 +279,10 @@ class PreferencesRepository(private val context: Context) {
             TouchlessSensitivity.valueOf(prefs[Keys.SET_TOUCHLESS_SENS] ?: TouchlessSensitivity.MEDIUM.name)
         }.getOrDefault(TouchlessSensitivity.MEDIUM)
 
+        val bufMode = runCatching {
+            AudioBufferMode.valueOf(prefs[Keys.SET_AUDIO_BUFFER_MODE] ?: AudioBufferMode.STANDARD.name)
+        }.getOrDefault(AudioBufferMode.STANDARD)
+
         AppSettings(
             speakerProtection = prefs[Keys.SET_SPEAKER_PROTECTION] ?: true,
             dangerousLevelWarning = prefs[Keys.SET_DANGER_WARN] ?: true,
@@ -300,7 +318,21 @@ class PreferencesRepository(private val context: Context) {
             headsetMultiTapEnabled = prefs[Keys.SET_HEADSET_MULTITAP] ?: true,
             pocketModeEnabled = prefs[Keys.SET_POCKET_MODE] ?: false,
             autoCoverArtEnabled = prefs[Keys.SET_AUTO_COVER_ART] ?: true,
+            hapticFeedbackEnabled = prefs[Keys.SET_HAPTIC_FEEDBACK] ?: true,
+            minimalistStyle = prefs[Keys.SET_MINIMALIST_STYLE] ?: false,
+            customBackgroundPath = prefs[Keys.SET_CUSTOM_BG_PATH]?.takeIf { it.isNotBlank() },
+            customBackgroundOpacity = (prefs[Keys.SET_CUSTOM_BG_OPACITY] ?: 0.30f).coerceIn(0.10f, 0.55f),
+            preferFloat32Pcm = prefs[Keys.SET_PREFER_FLOAT32] ?: true,
+            audioBufferMode = bufMode,
+            showDevAudioHud = prefs[Keys.SET_SHOW_DEV_AUDIO_HUD] ?: false,
+            playPauseFadeEnabled = prefs[Keys.SET_PLAY_PAUSE_FADE] ?: true,
         )
+    }
+
+    val playbackResumeSnapshotFlow: Flow<PlaybackResumeSnapshot?> = context.retumberoDataStore.data.map { prefs ->
+        val raw = prefs[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON]
+        if (raw.isNullOrBlank()) null
+        else runCatching { json.decodeFromString<PlaybackResumeSnapshot>(raw) }.getOrNull()
     }
 
     val favoriteIdsFlow: Flow<Set<Long>> = context.retumberoDataStore.data.map { prefs ->
@@ -405,12 +437,17 @@ class PreferencesRepository(private val context: Context) {
 
     private fun defaultGenrePresetMap(): Map<String, String?> = mapOf(
         "Bachata" to EqPreset.BACHATA.name,
-        "Merengue" to EqPreset.MUSICOLOGO.name,
-        "Salsa" to EqPreset.BACHATA.name,
+        "Merengue" to EqPreset.MERENGUE.name,
+        "Salsa" to EqPreset.SALSA.name,
+        "Perico Ripiao" to EqPreset.PERICO_RIPIAO.name,
         "Dembow" to EqPreset.DEMBOW.name,
         "Urbano" to EqPreset.MUSICOLOGO.name,
-        "Reggaetón" to EqPreset.DEMBOW.name,
-        "Balada" to EqPreset.FLAT.name,
+        "Reguetón" to EqPreset.REGUETON.name,
+        "Reggaetón" to EqPreset.REGUETON.name,
+        "Balada" to EqPreset.BALADA.name,
+        "Rock" to EqPreset.ROCK.name,
+        "Jazz" to EqPreset.JAZZ.name,
+        "Clásica" to EqPreset.CLASICA.name,
         "Electrónica" to EqPreset.HEAVY_BASS.name,
     )
 
@@ -519,6 +556,18 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SET_HEADSET_MULTITAP] = settings.headsetMultiTapEnabled
             prefs[Keys.SET_POCKET_MODE] = settings.pocketModeEnabled
             prefs[Keys.SET_AUTO_COVER_ART] = settings.autoCoverArtEnabled
+            prefs[Keys.SET_HAPTIC_FEEDBACK] = settings.hapticFeedbackEnabled
+            prefs[Keys.SET_MINIMALIST_STYLE] = settings.minimalistStyle
+            if (settings.customBackgroundPath.isNullOrBlank()) {
+                prefs.remove(Keys.SET_CUSTOM_BG_PATH)
+            } else {
+                prefs[Keys.SET_CUSTOM_BG_PATH] = settings.customBackgroundPath
+            }
+            prefs[Keys.SET_CUSTOM_BG_OPACITY] = settings.customBackgroundOpacity.coerceIn(0.10f, 0.55f)
+            prefs[Keys.SET_PREFER_FLOAT32] = settings.preferFloat32Pcm
+            prefs[Keys.SET_AUDIO_BUFFER_MODE] = settings.audioBufferMode.name
+            prefs[Keys.SET_SHOW_DEV_AUDIO_HUD] = settings.showDevAudioHud
+            prefs[Keys.SET_PLAY_PAUSE_FADE] = settings.playPauseFadeEnabled
         }
     }
 
@@ -782,5 +831,34 @@ class PreferencesRepository(private val context: Context) {
             }
         }
         return true
+    }
+
+    suspend fun savePlaybackResumeSnapshot(snapshot: PlaybackResumeSnapshot) {
+        context.retumberoDataStore.edit { prefs ->
+            prefs[Keys.PLAYBACK_RESUME_SNAPSHOT_JSON] = json.encodeToString(snapshot)
+        }
+    }
+
+    suspend fun createDspShareJson(profileName: String): String {
+        val bundle = DspPresetShareBundle(
+            version = 1,
+            profileName = profileName.trim().ifBlank { "Perfil RETUMBÓN RD" },
+            createdAtMs = System.currentTimeMillis(),
+            bassEngine = bassEngineStateFlow.first(),
+            equalizer = equalizerStateFlow.first(),
+            effects = soundEffectsFlow.first(),
+            liveProcessor = liveProcessorStateFlow.first(),
+        )
+        return json.encodeToString(bundle)
+    }
+
+    suspend fun importDspShareJson(rawJson: String): DspPresetShareBundle? {
+        val bundle = runCatching { json.decodeFromString<DspPresetShareBundle>(rawJson) }.getOrNull()
+            ?: return null
+        saveBassEngine(bundle.bassEngine)
+        saveEqualizer(bundle.equalizer)
+        saveSoundEffects(bundle.effects)
+        saveLiveProcessor(bundle.liveProcessor)
+        return bundle
     }
 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.Track
 import com.example.ui.components.AlbumArtImage
+import com.example.ui.components.PrimaryActionGlowButton
 import com.example.ui.theme.LocalRetumberoColors
 import com.example.ui.theme.SpaceGroteskFamily
 
@@ -222,11 +223,10 @@ fun EditTrackScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                Button(
+                PrimaryActionGlowButton(
                     onClick = {
                         onSaveChanges(track, title, artist, album, genre, year, pickedArtUri, onBack)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()

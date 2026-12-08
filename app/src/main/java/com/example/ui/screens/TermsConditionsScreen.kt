@@ -1,10 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -24,8 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -44,13 +41,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.PrimaryActionGlowButton
+import com.example.ui.components.RetumberoSurfaceCard
+import com.example.ui.components.StaggeredEntranceBox
+import com.example.ui.components.retumberoInteractive
 import com.example.ui.theme.LocalRetumberoColors
+import com.example.ui.theme.LocalRetumberoHaptics
+import com.example.ui.theme.ObsidianHeroScreenGradient
 import com.example.ui.theme.SpaceGroteskFamily
 
 /**
- * Pantalla 2 (PDF pág. 4): TÉRMINOS Y CONDICIONES.
- * Se muestra únicamente en el primer inicio antes de configurar la app y entrar a la Biblioteca.
- * Sin reproductor ni controles de música visibles.
+ * Pantalla 2: TÉRMINOS Y CONDICIONES (solo primer inicio antes de configurar la app).
  */
 @Composable
 fun TermsConditionsScreen(
@@ -58,12 +59,13 @@ fun TermsConditionsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRetumberoColors.current
+    val haptics = LocalRetumberoHaptics.current
     var acceptedChecked by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(ObsidianHeroScreenGradient)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("terms_conditions_screen"),
@@ -78,105 +80,118 @@ fun TermsConditionsScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = "RETUMBÓN RD",
-                tint = colors.accentBright,
-                modifier = Modifier.size(30.dp),
-            )
+            StaggeredEntranceBox(index = 0) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = "RETUMBÓN RD",
+                    tint = colors.accentBright,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = "TÉRMINOS Y\nCONDICIONES",
-                color = Color.White,
-                fontFamily = SpaceGroteskFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 26.sp,
-                lineHeight = 32.sp,
-                textAlign = TextAlign.Center,
-                letterSpacing = 0.6.sp,
-            )
+            StaggeredEntranceBox(index = 1) {
+                Text(
+                    text = "TÉRMINOS Y\nCONDICIONES",
+                    color = Color.White,
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 26.sp,
+                    lineHeight = 32.sp,
+                    textAlign = TextAlign.Center,
+                    letterSpacing = 0.6.sp,
+                )
+            }
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            val cardShape = RoundedCornerShape(18.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(Color(0xFF121216))
-                    .border(1.dp, Color(0xFF24242C), cardShape)
-                    .padding(horizontal = 18.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Al usar esta aplicación aceptas:",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                )
-                TermsBulletItem("Uso de datos locales para mejorar tu experiencia musical")
-                TermsBulletItem("Procesamos información conforme a nuestra política de privacidad")
-                TermsBulletItem("Puedes retirar tu consentimiento en cualquier momento desde Ajustes")
-                TermsBulletItem("Edad mínima requerida: 13 años")
+            StaggeredEntranceBox(index = 2) {
+                RetumberoSurfaceCard(
+                    highlighted = acceptedChecked,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Al usar esta aplicación aceptas:",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TermsBulletItem("Uso de datos locales para mejorar tu experiencia musical")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TermsBulletItem("Procesamos información conforme a nuestra política de privacidad")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TermsBulletItem("Puedes retirar tu consentimiento en cualquier momento desde Ajustes")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    TermsBulletItem("Edad mínima requerida: 13 años")
+                }
             }
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .testTag("terms_accept_checkbox_row")
-                    .clickable { acceptedChecked = !acceptedChecked }
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = acceptedChecked,
-                    onCheckedChange = { acceptedChecked = it },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = colors.accentBright,
-                        uncheckedColor = Color(0xFF5A5A64),
-                        checkmarkColor = Color.White,
-                    ),
-                    modifier = Modifier.testTag("terms_accept_checkbox"),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Acepto los términos y la política de privacidad",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
-                )
+            StaggeredEntranceBox(index = 3) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .testTag("terms_accept_checkbox_row")
+                        .retumberoInteractive(
+                            cornerRadius = 14.dp,
+                            pressedScale = 0.985f,
+                            hapticOnClick = false,
+                            onClick = {
+                                haptics.toggle()
+                                acceptedChecked = !acceptedChecked
+                            },
+                        )
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = acceptedChecked,
+                        onCheckedChange = {
+                            haptics.toggle()
+                            acceptedChecked = it
+                        },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = colors.accentBright,
+                            uncheckedColor = Color(0xFF6B6B78),
+                            checkmarkColor = Color.White,
+                        ),
+                        modifier = Modifier.testTag("terms_accept_checkbox"),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Acepto los términos y la política de privacidad",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            Button(
-                onClick = onAcceptAndContinue,
-                enabled = acceptedChecked,
-                shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = Color.White,
-                    disabledContainerColor = Color(0xFF2B1214),
-                    disabledContentColor = Color(0xFF7B5B5E),
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .testTag("terms_continue_button"),
-            ) {
-                Text(
-                    text = "ACEPTAR Y CONTINUAR",
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.5.sp,
-                    letterSpacing = 0.8.sp,
-                )
+            StaggeredEntranceBox(index = 4) {
+                PrimaryActionGlowButton(
+                    onClick = onAcceptAndContinue,
+                    enabled = acceptedChecked,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("terms_continue_button"),
+                ) {
+                    Text(
+                        text = "ACEPTAR Y CONTINUAR",
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp,
+                        letterSpacing = 0.8.sp,
+                    )
+                }
             }
         }
     }
